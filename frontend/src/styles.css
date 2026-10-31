@@ -1,0 +1,51 @@
+:root {
+  --ink: #1b1f3b;
+  --paper: #f7f6fb;
+  --mist: #e8e6f7;
+  --lavender: #8b85ff;
+  --amber: #f5b841;
+  --danger: #e5484d;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: var(--mist);
+    background: var(--ink);
+  }
+}
+
+body {
+  margin: 0;
+}
+
+.shell {
+  min-height: 100vh;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+}
+
+h1 {
+  margin: 8px 0 0;
+  font-size: 2.5rem;
+  letter-spacing: -0.02em;
+}
+
+.tagline {
+  margin: 0;
+  opacity: 0.7;
+}
+
+.status {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 0.9rem;
+}
+
+.status-ok { color: #2f9e6b; }
+.status-offline { color: var(--danger); }

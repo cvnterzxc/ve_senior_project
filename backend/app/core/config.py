@@ -1,0 +1,18 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """All configuration comes from environment variables or backend/.env."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_name: str = "Provena API"
+    database_url: str = "postgresql+psycopg://provena:provena@localhost:5432/provena"
+    jwt_secret: str = "change-me"
+    allowed_email_domain: str = "university.edu"  # FR-003
+    starting_balance: int = 100  # FR-011
+    storage_dir: str = "storage"  # local stand-in for object storage
+    cors_origins: list[str] = ["http://localhost:5173"]
+
+
+settings = Settings()
