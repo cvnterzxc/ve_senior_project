@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from itertools import groupby
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -72,6 +73,36 @@ def record_transaction(db: Session, kind: str, entries: list[tuple[int, int]]) -
     return tx
 
 
-def verify_chain(db) -> bool:
-    """TODO: walk ledger_transactions in id order and recompute every hash."""
-    raise NotImplementedError
+def verify_chain(db: Session) -> bool:
+    """Walk the ledger in id order and recompute every hash.
+
+    Returns False if any past transaction or entry was edited, deleted or
+    reordered. Limitation of Option B: someone who can rewrite the whole table
+    can also recompute every hash; anchoring (Option C) is the Spring fix.
+    """
+    # One statement = one consistent snapshot, even while new transfers commit.
+    rows = db.execute(
+        select(
+            LedgerTransaction.id,
+            LedgerTransaction.kind,
+            LedgerTransaction.prev_hash,
+            LedgerTransaction.hash,
+            LedgerEntry.wallet_id,
+            LedgerEntry.amount,
+        )
+        .join(LedgerEntry, LedgerEntry.transaction_id == LedgerTransaction.id)
+        .order_by(LedgerTransaction.id)
+    ).all()
+
+    expected_prev = GENESIS_HASH
+    for _, group in groupby(rows, key=lambda row: row.id):
+        group = list(group)
+        tx = group[0]
+        entries = [(row.wallet_id, row.amount) for row in group]
+
+        if tx.prev_hash != expected_prev:
+            return False  # a transaction was removed or reordered
+        if compute_transaction_hash(tx.prev_hash, tx.kind, entries) != tx.hash:
+            return False  # its kind or entries were changed
+        expected_prev = tx.hash
+    return True
