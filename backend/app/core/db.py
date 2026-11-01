@@ -17,8 +17,8 @@ def get_db() -> Iterator[Session]:
     """FastAPI dependency: one session per request.
 
     Services own the transaction boundary (TxBoundary in the sequence diagrams):
-    they open it with `with db.begin():` so debit, credit and ownership change
-    either all commit or all roll back.
+    they end their work with `db.commit()`, or `db.rollback()` on any error, so
+    debit, credit and ownership change either all commit or all roll back.
     """
     with SessionLocal() as session:
         yield session
