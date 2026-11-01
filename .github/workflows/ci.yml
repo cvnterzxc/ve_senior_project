@@ -8,6 +8,16 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    # Same database as docker-compose.yml, so ledger tests run instead of being skipped.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: provena
+          POSTGRES_PASSWORD: provena
+          POSTGRES_DB: provena
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U provena" --health-interval 5s --health-retries 10
     defaults:
       run:
         working-directory: backend

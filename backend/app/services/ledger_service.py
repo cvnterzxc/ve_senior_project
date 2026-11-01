@@ -3,7 +3,20 @@
 import hashlib
 import json
 
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from app.models.ledger import LedgerEntry, LedgerTransaction
+
 GENESIS_HASH = "0" * 64
+
+# Arbitrary constant: every writer takes this advisory lock, so appends to the
+# chain happen one at a time.
+LEDGER_LOCK_KEY = 7_406_255
+
+
+class UnbalancedTransaction(ValueError):
+    """Entries do not sum to zero, or are empty / contain a zero amount."""
 
 
 def compute_transaction_hash(prev_hash: str, kind: str, entries: list[tuple[int, int]]) -> str:
@@ -20,18 +33,43 @@ def compute_transaction_hash(prev_hash: str, kind: str, entries: list[tuple[int,
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def record_transaction(db, kind: str, entries: list[tuple[int, int]]):
-    """Insert a LedgerTransaction + its LedgerEntry rows.
+def record_transaction(db: Session, kind: str, entries: list[tuple[int, int]]) -> LedgerTransaction:
+    """Insert a LedgerTransaction + its LedgerEntry rows (UC-04 step 2.2.1.2.3.4).
 
-    TODO (UC-04 step 2.2.1.2.3.4):
-      1. assert sum(amount) == 0  -> tokens are only moved, never created (FR-024)
-      2. read the latest hash: SELECT hash ... ORDER BY id DESC LIMIT 1 FOR UPDATE
-         (or GENESIS_HASH if the table is empty)
-      3. compute_transaction_hash(prev_hash, kind, entries)
-      4. insert the transaction and its entries
-    Must be called inside the caller's open transaction.
+    Must be called inside the caller's open transaction, so the ledger record
+    commits or rolls back together with the balance changes.
     """
-    raise NotImplementedError
+    # 1. Double-entry: tokens are only moved, never created or destroyed (FR-024).
+    if not entries or any(amount == 0 for _, amount in entries):
+        raise UnbalancedTransaction("entries must be non-empty and non-zero")
+    if sum(amount for _, amount in entries) != 0:
+        raise UnbalancedTransaction("entries must sum to zero")
+
+    # 2. Serialise writers. Locking the last row with FOR UPDATE is not enough:
+    #    a waiting writer would wake up still holding the old "last" row and
+    #    fork the chain. The lock is released automatically on commit/rollback.
+    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LEDGER_LOCK_KEY})
+
+    prev_hash = db.scalar(
+        select(LedgerTransaction.hash).order_by(LedgerTransaction.id.desc()).limit(1)
+    ) or GENESIS_HASH
+
+    # 3. Chain this transaction to the previous one.
+    tx = LedgerTransaction(
+        kind=kind,
+        prev_hash=prev_hash,
+        hash=compute_transaction_hash(prev_hash, kind, entries),
+    )
+    db.add(tx)
+    db.flush()  # assigns tx.id, needed by the entries
+
+    # 4. One row per side (FR-015..017); created_at gives the time (FR-018).
+    db.add_all(
+        LedgerEntry(transaction_id=tx.id, wallet_id=wallet_id, amount=amount)
+        for wallet_id, amount in entries
+    )
+    db.flush()
+    return tx
 
 
 def verify_chain(db) -> bool:
