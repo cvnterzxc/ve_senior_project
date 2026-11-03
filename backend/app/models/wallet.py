@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, String
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -16,6 +16,13 @@ class Wallet(Base):
     __tablename__ = "wallets"
     __table_args__ = (
         CheckConstraint("kind = 'issuance' OR balance >= 0", name="ck_wallet_non_negative"),
+        # Exactly one issuance wallet, even if two admins mint first at once.
+        Index(
+            "uq_wallet_single_issuance",
+            "kind",
+            unique=True,
+            postgresql_where=text("kind = 'issuance'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

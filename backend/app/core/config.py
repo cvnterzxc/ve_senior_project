@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     jwt_secret: str = "change-me"
     allowed_email_domain: str = "university.edu"  # FR-003
     starting_balance: int = 100  # FR-011
+    verification_code_ttl_minutes: int = 15
     storage_dir: str = "storage"  # local stand-in for object storage
     cors_origins: list[str] = ["http://localhost:5173"]
 

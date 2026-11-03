@@ -6,8 +6,10 @@ from app.services.ledger_service import verify_chain
 from app.services.wallet_service import (
     InsufficientFunds,
     InvalidTransfer,
+    NotAuthorized,
     WalletNotFound,
     get_balance,
+    issue,
     transfer,
 )
 
@@ -99,3 +101,77 @@ def test_total_supply_is_preserved(db, users):
     transfer(db, bob.id, alice.id, 15)
 
     assert total() == 100
+
+
+@pytest.fixture
+def admin(db):
+    admin = User(
+        email="admin@university.edu", nickname="admin", password_hash="x", role="admin", status="active"
+    )
+    db.add(admin)
+    db.commit()
+    return admin
+
+
+def issuance_balance(db) -> int:
+    return db.scalar(select(Wallet.balance).where(Wallet.kind == "issuance"))
+
+
+def test_admin_issues_tokens(db, users, admin):
+    _, bob, _ = users
+    before = issuance_balance(db) or 0
+
+    tx = issue(db, admin.id, bob.id, 50)
+
+    assert tx.kind == "issuance"
+    assert get_balance(db, bob.id) == 50
+    # FR-065: the issuance wallet goes negative by exactly what was issued.
+    assert issuance_balance(db) == before - 50
+    assert verify_chain(db)
+
+
+def test_there_is_only_one_issuance_wallet(db, users, admin):
+    alice, bob, _ = users
+    issue(db, admin.id, alice.id, 10)
+    issue(db, admin.id, bob.id, 10)
+
+    count = db.scalar(select(func.count()).select_from(Wallet).where(Wallet.kind == "issuance"))
+    assert count == 1
+
+
+def test_regular_user_cannot_issue(db, users):
+    """FR-027."""
+    alice, bob, _ = users
+    before = ledger_size(db)
+
+    with pytest.raises(NotAuthorized):
+        issue(db, alice.id, bob.id, 1_000_000)
+
+    assert get_balance(db, bob.id) == 0
+    assert ledger_size(db) == before
+
+
+@pytest.mark.parametrize("amount", [0, -10])
+def test_issue_rejects_non_positive_amount(db, users, admin, amount):
+    _, bob, _ = users
+    with pytest.raises(InvalidTransfer):
+        issue(db, admin.id, bob.id, amount)
+
+
+def test_cannot_issue_to_user_without_wallet(db, users, admin):
+    _, _, carol = users
+    with pytest.raises(WalletNotFound):
+        issue(db, admin.id, carol.id, 10)
+
+
+def test_issuing_keeps_the_books_balanced(db, users, admin):
+    """Double-entry: issuance adds to a user exactly what it takes from the issuance
+    wallet, so the sum over ALL wallets never changes."""
+    alice, bob, _ = users
+    all_wallets = lambda: db.scalar(select(func.sum(Wallet.balance)))
+    before = all_wallets()
+
+    issue(db, admin.id, alice.id, 25)
+    transfer(db, alice.id, bob.id, 40)
+
+    assert all_wallets() == before
