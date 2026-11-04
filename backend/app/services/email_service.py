@@ -6,7 +6,7 @@ No mail server yet, so messages go to the server log. Swap the body of
 
 import logging
 
-log = logging.getLogger("provena.email")
+log = logging.getLogger("nrt.email")
 
 
 def send_verification_email(email: str, code: str) -> None:

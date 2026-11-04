@@ -1,10 +1,10 @@
 :root {
-  --ink: #1b1f3b;
-  --paper: #f7f6fb;
-  --mist: #e8e6f7;
-  --lavender: #8b85ff;
-  --amber: #f5b841;
+  --ink: #2b2d2f;
+  --yellow: #eec643;
+  --paper: #faf8f2;
+  --muted: #6b6a66;
   --danger: #e5484d;
+  --success: #2f9e6b;
   font-family: Inter, "Segoe UI", system-ui, sans-serif;
   color: var(--ink);
   background: var(--paper);
@@ -12,7 +12,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    color: var(--mist);
+    color: var(--paper);
     background: var(--ink);
   }
 }

@@ -12,9 +12,9 @@ export default function App() {
 
   return (
     <main className="shell">
-      <img src="/favicon.svg" alt="" width="72" height="72" />
-      <h1>Provena</h1>
-      <p className="tagline">Every piece has a past.</p>
+      <img src="/nrt-icon.png" alt="" width="72" height="72" />
+      <h1>nrt</h1>
+      <p className="tagline">not a real token</p>
       <p className={`status status-${api}`}>API: {api}</p>
       {/* TODO pages: Wallet (UC-03/04), Upload (UC-06), Collection (UC-11),
           Marketplace (UC-07..10), Asset history (UC-12), Admin (UC-13) */}

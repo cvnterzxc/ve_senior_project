@@ -6,7 +6,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    app_name: str = "Provena API"
+    app_name: str = "nrt API"
     database_url: str = "postgresql+psycopg://provena:provena@localhost:5432/provena"
     jwt_secret: str = "change-me"
     allowed_email_domain: str = "university.edu"  # FR-003
