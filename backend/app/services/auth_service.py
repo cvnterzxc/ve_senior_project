@@ -7,6 +7,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
+import jwt
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -28,6 +29,14 @@ class InvalidCode(ValueError):
     """Verification code is wrong, expired or already used."""
 
 
+class InvalidCredentials(ValueError):
+    """Wrong email or password, or the account is not active (FR-007)."""
+
+
+class InvalidToken(ValueError):
+    """Access token is malformed, forged or expired."""
+
+
 def is_allowed_email(email: str) -> bool:
     """Only institutional addresses may register (FR-001, FR-003)."""
     return email.lower().endswith("@" + settings.allowed_email_domain)
@@ -45,6 +54,44 @@ def _hash_code(code: str) -> str:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _issue_code(db: Session, user: User, purpose: str) -> str:
+    """Store a fresh one-time code (hashed) and return it in plain text for the email.
+
+    Does not commit: the caller commits, then sends the email.
+    """
+    code = f"{secrets.randbelow(10**6):06d}"  # secrets, not random: unguessable
+    db.add(
+        VerificationCode(
+            user_id=user.id,
+            purpose=purpose,
+            code_hash=_hash_code(code),
+            expires_at=_now() + timedelta(minutes=settings.verification_code_ttl_minutes),
+        )
+    )
+    return code
+
+
+def _consume_code(db: Session, user: User, purpose: str, code: str) -> None:
+    """Mark a matching unused, unexpired code as used, or raise InvalidCode."""
+    candidates = db.scalars(
+        select(VerificationCode)
+        .where(
+            VerificationCode.user_id == user.id,
+            VerificationCode.purpose == purpose,
+            VerificationCode.used_at.is_(None),
+            VerificationCode.expires_at > _now(),
+        )
+        .with_for_update()  # the same code cannot be used by two requests at once
+        .execution_options(populate_existing=True)
+    ).all()
+    match = next(
+        (c for c in candidates if hmac.compare_digest(c.code_hash, _hash_code(code))), None
+    )
+    if match is None:
+        raise InvalidCode("wrong or expired code")
+    match.used_at = _now()
 
 
 def register(db: Session, email: str, nickname: str, password: str) -> User:
@@ -78,15 +125,7 @@ def register(db: Session, email: str, nickname: str, password: str) -> User:
         user.password_hash = hash_password(password)
         db.flush()
 
-        code = f"{secrets.randbelow(10**6):06d}"  # secrets, not random: unguessable
-        db.add(
-            VerificationCode(
-                user_id=user.id,
-                purpose="verify_email",
-                code_hash=_hash_code(code),
-                expires_at=_now() + timedelta(minutes=settings.verification_code_ttl_minutes),
-            )
-        )
+        code = _issue_code(db, user, "verify_email")
         db.commit()
     except IntegrityError:
         # Two registrations with the same email/nickname at the same moment:
@@ -117,23 +156,10 @@ def verify_email(db: Session, email: str, code: str) -> User:
         if user is None or user.status != "pending":
             raise InvalidCode("wrong or expired code")
 
-        # findCode(): any unused, unexpired code of this user that matches.
-        candidates = db.scalars(
-            select(VerificationCode).where(
-                VerificationCode.user_id == user.id,
-                VerificationCode.purpose == "verify_email",
-                VerificationCode.used_at.is_(None),
-                VerificationCode.expires_at > _now(),
-            )
-        ).all()
-        match = next(
-            (c for c in candidates if hmac.compare_digest(c.code_hash, _hash_code(code))), None
-        )
-        if match is None:
-            raise InvalidCode("wrong or expired code")
+        # findCode()
+        _consume_code(db, user, "verify_email", code)
 
         # activateUser() (FR-004: the role is Regular User)
-        match.used_at = _now()
         user.status = "active"
         user.role = "user"
 
@@ -147,3 +173,70 @@ def verify_email(db: Session, email: str, code: str) -> User:
     except Exception:
         db.rollback()
         raise
+
+
+# A real bcrypt hash to check against when the email is unknown, so "no such
+# user" takes as long as "wrong password" and timing does not reveal accounts.
+_DUMMY_HASH = hash_password("timing-equaliser").encode()
+
+
+def login(db: Session, email: str, password: str) -> None:
+    """UC-02 factor 1: check the password, then email a one-time login code (FR-005, FR-006).
+
+    Every failure raises the same error, so an attacker cannot tell which part was wrong.
+    """
+    email = email.strip().lower()
+    user = db.scalar(select(User).where(User.email == email))
+    stored = user.password_hash.encode() if user else _DUMMY_HASH
+    password_ok = bcrypt.checkpw(password.encode()[:72], stored)
+    if user is None or not password_ok or user.status != "active":
+        raise InvalidCredentials("invalid email or password")  # FR-007
+
+    try:
+        code = _issue_code(db, user, "login_mfa")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    email_service.send_verification_email(email, code)
+
+
+def verify_login(db: Session, email: str, code: str) -> str:
+    """UC-02 factor 2: check the emailed code and return an access token (JWT)."""
+    email = email.strip().lower()
+    try:
+        user = db.scalar(select(User).where(User.email == email))
+        if user is None or user.status != "active":
+            raise InvalidCode("wrong or expired code")
+        _consume_code(db, user, "login_mfa", code)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return create_access_token(user)
+
+
+def create_access_token(user: User) -> str:
+    """Signed token the frontend sends as `Authorization: Bearer <token>`.
+
+    Signed with jwt_secret (HS256): anyone can read it, nobody can change it
+    without the signature breaking.
+    """
+    now = _now()
+    payload = {
+        "sub": str(user.id),
+        "role": user.role,
+        "iat": now,
+        "exp": now + timedelta(minutes=settings.access_token_ttl_minutes),
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
+
+
+def decode_access_token(token: str) -> int:
+    """Return the user id from a valid token, or raise InvalidToken."""
+    try:
+        # algorithms is pinned: never let the token choose its own algorithm.
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+        return int(payload["sub"])
+    except (jwt.InvalidTokenError, KeyError, ValueError):
+        raise InvalidToken("invalid or expired token") from None
