@@ -7,7 +7,18 @@ from sqlalchemy import func, select, update
 from app.core.config import settings
 from app.models import LedgerTransaction, User, VerificationCode
 from app.services import auth_service, email_service
-from app.services.auth_service import InvalidCode, RegistrationError, register, verify_email
+from app.services.auth_service import (
+    InvalidCode,
+    InvalidCredentials,
+    InvalidToken,
+    RegistrationError,
+    create_access_token,
+    decode_access_token,
+    login,
+    register,
+    verify_email,
+    verify_login,
+)
 from app.services.ledger_service import verify_chain
 from app.services.wallet_service import get_balance
 
@@ -127,3 +138,95 @@ def test_nickname_must_be_unique(db, inbox):
     register(db, EMAIL, "student", PASSWORD)
     with pytest.raises(RegistrationError):
         register(db, "other@university.edu", "student", PASSWORD)
+
+
+# ---- UC-02: sign in with multi-factor authentication ----
+
+
+@pytest.fixture
+def active_user(db, inbox):
+    register(db, EMAIL, "student", PASSWORD)
+    user = verify_email(db, EMAIL, inbox.pop(EMAIL))
+    return user
+
+
+def test_full_login_returns_token_for_the_user(db, inbox, active_user):
+    login(db, EMAIL, PASSWORD)
+    token = verify_login(db, EMAIL, inbox[EMAIL])
+
+    assert decode_access_token(token) == active_user.id
+
+
+@pytest.mark.parametrize(
+    ("email", "password"),
+    [
+        (EMAIL, "wrong password"),
+        ("nobody@university.edu", PASSWORD),
+    ],
+)
+def test_bad_password_or_unknown_email_gives_same_error(db, inbox, active_user, email, password):
+    """FR-007, and no hint about which part was wrong."""
+    with pytest.raises(InvalidCredentials, match="invalid email or password"):
+        login(db, email, password)
+    assert inbox == {}  # no code is sent
+
+
+def test_pending_user_cannot_log_in(db, inbox):
+    register(db, EMAIL, "student", PASSWORD)
+    inbox.clear()
+    with pytest.raises(InvalidCredentials):
+        login(db, EMAIL, PASSWORD)
+
+
+def test_password_alone_is_not_enough(db, inbox, active_user):
+    """FR-006: a wrong second factor denies access."""
+    login(db, EMAIL, PASSWORD)
+    wrong = "000000" if inbox[EMAIL] != "000000" else "111111"
+    with pytest.raises(InvalidCode):
+        verify_login(db, EMAIL, wrong)
+
+
+def test_login_code_works_only_once(db, inbox, active_user):
+    login(db, EMAIL, PASSWORD)
+    code = inbox[EMAIL]
+    verify_login(db, EMAIL, code)
+    with pytest.raises(InvalidCode):
+        verify_login(db, EMAIL, code)
+
+
+def test_email_verification_code_is_not_a_login_code(db, inbox):
+    """Codes are tied to their purpose."""
+    register(db, EMAIL, "student", PASSWORD)
+    code = inbox[EMAIL]
+    verify_email(db, EMAIL, code)
+    with pytest.raises(InvalidCode):
+        verify_login(db, EMAIL, code)
+
+
+def test_tampered_token_is_rejected(active_user):
+    token = create_access_token(active_user)
+    header, payload, signature = token.split(".")
+    forged = f"{header}.{payload}.{signature[:-2]}AA"
+    with pytest.raises(InvalidToken):
+        decode_access_token(forged)
+
+
+def test_token_signed_with_another_secret_is_rejected(active_user, monkeypatch):
+    monkeypatch.setattr(settings, "jwt_secret", "attacker-secret")
+    token = create_access_token(active_user)
+    monkeypatch.undo()
+    with pytest.raises(InvalidToken):
+        decode_access_token(token)
+
+
+def test_expired_token_is_rejected(active_user, monkeypatch):
+    monkeypatch.setattr(settings, "access_token_ttl_minutes", -1)
+    token = create_access_token(active_user)
+    with pytest.raises(InvalidToken):
+        decode_access_token(token)
+
+
+@pytest.mark.parametrize("token", ["", "not-a-jwt", "a.b.c"])
+def test_garbage_token_is_rejected(token):
+    with pytest.raises(InvalidToken):
+        decode_access_token(token)

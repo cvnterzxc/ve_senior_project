@@ -5,6 +5,7 @@ psycopg[binary]>=3.2
 pydantic-settings>=2.6
 python-multipart>=0.0.12
 bcrypt>=4.2
+pyjwt>=2.9
 
 # dev / tests
 pytest>=8.3

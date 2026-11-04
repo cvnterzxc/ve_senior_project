@@ -8,7 +8,8 @@ class Settings(BaseSettings):
 
     app_name: str = "nrt API"
     database_url: str = "postgresql+psycopg://provena:provena@localhost:5432/provena"
-    jwt_secret: str = "change-me"
+    jwt_secret: str = "change-me"  # any long random string in production
+    access_token_ttl_minutes: int = 60
     allowed_email_domain: str = "university.edu"  # FR-003
     starting_balance: int = 100  # FR-011
     verification_code_ttl_minutes: int = 15
