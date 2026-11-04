@@ -12,6 +12,7 @@ dist/
 # Secrets and local data
 .env
 backend/storage/
+docs/
 
 # Editors / OS
 .vscode/

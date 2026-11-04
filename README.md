@@ -14,7 +14,7 @@ no double-ownership, and a full, tamper-evident history of every token movement
 and every change of ownership.
 
 > Senior Project, Computer Science Department — Fall 2026.
-> Advisor: Dr. Michael Lewis.
+> Advisor: Pr. Michael Lewis.
 
 ## How it works
 
