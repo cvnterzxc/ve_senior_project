@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="branding/provena-wordmark.svg" alt="Provena" width="320">
+  <img src="branding/nrt-icon.png" alt="nrt" width="128">
 </p>
 
-<p align="center"><em>Every piece has a past.</em></p>
+<p align="center"><em>not a real token</em></p>
 
-**Provena** is a closed-loop virtual economy for registering and trading digital art.
+**nrt** is a closed-loop virtual economy for registering and trading digital art.
 Students upload original artwork, each image is fingerprinted with SHA-256 and becomes
 a unique 1-of-1 asset, and assets are bought and sold for internal tokens that have
 no real-world value.
