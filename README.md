@@ -72,6 +72,9 @@ npm run dev
 
 Run backend tests with `pytest` from `backend/`.
 
+The [authentication API walkthrough](backend/AUTH_API.md) describes registration,
+email verification, MFA login, bearer tokens, role checks and local email setup.
+
 ## Team
 
 | Member               | Fall 2026 focus                              |

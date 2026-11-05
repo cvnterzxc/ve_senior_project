@@ -124,14 +124,18 @@ def test_active_email_cannot_register_again(db, inbox):
         register(db, EMAIL, "other_nick", PASSWORD)
 
 
-def test_pending_user_can_register_again_and_old_code_still_works(db, inbox):
-    """The first email may never arrive; registering again sends a new code."""
+def test_pending_registration_replaces_old_code(db, inbox, monkeypatch):
+    """Only the newest registration code can activate the account."""
+    codes = iter([123456, 654321])
+    monkeypatch.setattr(auth_service.secrets, "randbelow", lambda _: next(codes))
     register(db, EMAIL, "student", PASSWORD)
     first = inbox[EMAIL]
     register(db, EMAIL, "student", PASSWORD)
 
     assert db.scalar(select(func.count()).select_from(User).where(User.email == EMAIL)) == 1
-    verify_email(db, EMAIL, first)
+    with pytest.raises(InvalidCode):
+        verify_email(db, EMAIL, first)
+    verify_email(db, EMAIL, inbox[EMAIL])
 
 
 def test_nickname_must_be_unique(db, inbox):
