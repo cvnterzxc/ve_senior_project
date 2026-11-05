@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     allowed_email_domain: str = "university.edu"  # FR-003
     starting_balance: int = 100  # FR-011
     verification_code_ttl_minutes: int = 15
+    smtp_host: str | None = None  # unset = local development codes in server logs
+    smtp_port: int = 587
+    smtp_starttls: bool = True
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "nrt@localhost"
     storage_dir: str = "storage"  # local stand-in for object storage
     cors_origins: list[str] = ["http://localhost:5173"]
 

@@ -11,6 +11,7 @@ dist/
 
 # Secrets and local data
 .env
+docker-compose.override.yml
 backend/storage/
 docs/
 

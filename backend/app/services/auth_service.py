@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -61,7 +61,17 @@ def _issue_code(db: Session, user: User, purpose: str) -> str:
 
     Does not commit: the caller commits, then sends the email.
     """
-    code = f"{secrets.randbelow(10**6):06d}"  # secrets, not random: unguessable
+    # A newly requested code replaces previous codes for the same purpose.
+    db.execute(
+        update(VerificationCode)
+        .where(
+            VerificationCode.user_id == user.id,
+            VerificationCode.purpose == purpose,
+            VerificationCode.used_at.is_(None),
+        )
+        .values(used_at=_now())
+    )
+    code = f"{secrets.randbelow(10**6):06d}"
     db.add(
         VerificationCode(
             user_id=user.id,
@@ -104,7 +114,7 @@ def register(db: Session, email: str, nickname: str, password: str) -> User:
     if not NICKNAME_RE.match(nickname):
         raise RegistrationError("nickname: 3-50 letters, digits or _")
     if not 8 <= len(password.encode()) <= 72:  # bcrypt ignores bytes past 72
-        raise RegistrationError("password: 8-72 characters")
+        raise RegistrationError("password: 8-72 UTF-8 bytes")
 
     try:
         # findUserByEmail()
@@ -188,7 +198,10 @@ def login(db: Session, email: str, password: str) -> None:
     email = email.strip().lower()
     user = db.scalar(select(User).where(User.email == email))
     stored = user.password_hash.encode() if user else _DUMMY_HASH
-    password_ok = bcrypt.checkpw(password.encode()[:72], stored)
+    password_bytes = password.encode()
+    if len(password_bytes) > 72:
+        raise InvalidCredentials("invalid email or password")
+    password_ok = bcrypt.checkpw(password_bytes, stored)
     if user is None or not password_ok or user.status != "active":
         raise InvalidCredentials("invalid email or password")  # FR-007
 
@@ -238,5 +251,5 @@ def decode_access_token(token: str) -> int:
         # algorithms is pinned: never let the token choose its own algorithm.
         payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
         return int(payload["sub"])
-    except (jwt.InvalidTokenError, KeyError, ValueError):
+    except (jwt.InvalidTokenError, KeyError, ValueError, TypeError):
         raise InvalidToken("invalid or expired token") from None
