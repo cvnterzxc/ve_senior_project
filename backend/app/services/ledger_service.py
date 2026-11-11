@@ -8,6 +8,8 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.models.ledger import LedgerEntry, LedgerTransaction
+from app.models.user import User
+from app.models.wallet import Wallet
 
 GENESIS_HASH = "0" * 64
 
@@ -34,11 +36,17 @@ def compute_transaction_hash(prev_hash: str, kind: str, entries: list[tuple[int,
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def record_transaction(db: Session, kind: str, entries: list[tuple[int, int]]) -> LedgerTransaction:
+def record_transaction(
+    db: Session,
+    kind: str,
+    entries: list[tuple[int, int]],
+    initiated_by: int | None = None,
+) -> LedgerTransaction:
     """Insert a LedgerTransaction + its LedgerEntry rows (UC-04 step 2.2.1.2.3.4).
 
     Must be called inside the caller's open transaction, so the ledger record
-    commits or rolls back together with the balance changes.
+    commits or rolls back together with the balance changes. `initiated_by` is
+    the user who caused the movement (None for system movements).
     """
     # 1. Double-entry: tokens are only moved, never created or destroyed (FR-024).
     if not entries or any(amount == 0 for _, amount in entries):
@@ -60,6 +68,7 @@ def record_transaction(db: Session, kind: str, entries: list[tuple[int, int]]) -
         kind=kind,
         prev_hash=prev_hash,
         hash=compute_transaction_hash(prev_hash, kind, entries),
+        initiated_by=initiated_by,
     )
     db.add(tx)
     db.flush()  # assigns tx.id, needed by the entries
@@ -106,3 +115,62 @@ def verify_chain(db: Session) -> bool:
             return False  # its kind or entries were changed
         expected_prev = tx.hash
     return True
+
+
+def describe_transactions(db: Session, transaction_ids: list[int]) -> dict[int, dict]:
+    """Readable ledger records for the given transactions, keyed by transaction id.
+
+    Each record names the source account (the debited wallet, FR-015), the
+    destination account (the credited wallet, FR-016), the amount moved
+    (FR-017) and the completion time (FR-018).
+    """
+    if not transaction_ids:
+        return {}
+    rows = db.execute(
+        select(
+            LedgerTransaction.id,
+            LedgerTransaction.kind,
+            LedgerTransaction.created_at,
+            LedgerTransaction.hash,
+            LedgerTransaction.initiated_by,
+            LedgerEntry.amount,
+            Wallet.id.label("wallet_id"),
+            Wallet.kind.label("wallet_kind"),
+            Wallet.user_id,
+            User.nickname,
+        )
+        .select_from(LedgerTransaction)
+        .join(LedgerEntry, LedgerEntry.transaction_id == LedgerTransaction.id)
+        .join(Wallet, Wallet.id == LedgerEntry.wallet_id)
+        .outerjoin(User, User.id == Wallet.user_id)  # the issuance wallet has no user
+        .where(LedgerTransaction.id.in_(transaction_ids))
+        .order_by(LedgerTransaction.id, LedgerEntry.id)
+    ).all()
+
+    records: dict[int, dict] = {}
+    for row in rows:
+        record = records.setdefault(
+            row.id,
+            {
+                "id": row.id,
+                "kind": row.kind,
+                "completed_at": row.created_at,
+                "hash": row.hash,
+                "initiated_by": row.initiated_by,
+                "source": None,
+                "destination": None,
+                "amount": 0,
+            },
+        )
+        account = {
+            "wallet_id": row.wallet_id,
+            "kind": row.wallet_kind,
+            "user_id": row.user_id,
+            "nickname": row.nickname,
+        }
+        if row.amount < 0:
+            record["source"] = account
+        else:
+            record["destination"] = account
+            record["amount"] += row.amount
+    return records
