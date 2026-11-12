@@ -134,7 +134,7 @@ def test_expired_token_and_deactivated_user(client, db, active_user, monkeypatch
     assert client.get("/api/auth/me", headers=token_headers).status_code == 401
 
 
-@pytest.mark.parametrize("role, expected", [("user", 403), ("moderator", 403), ("admin", 501)])
+@pytest.mark.parametrize("role, expected", [("user", 403), ("moderator", 403), ("admin", 200)])
 def test_admin_routes_enforce_current_database_role(client, db, active_user, role, expected):
     # Issue token BEFORE changing the role: authorization must use the database.
     token_headers = headers(active_user)
@@ -144,9 +144,9 @@ def test_admin_routes_enforce_current_database_role(client, db, active_user, rol
     for method, path in [("GET", "/api/admin/stats"), ("POST", "/api/admin/issue")]:
         assert client.request(method, path).status_code == 401
         status = client.request(method, path, headers=token_headers).status_code
-        # An admin gets past the role check: stats is still a stub (501), while
-        # issuance is implemented and rejects this empty request body (422).
-        assert status == (422 if expected == 501 and path.endswith("/issue") else expected)
+        # An admin gets past the role check: stats answers, while issuance
+        # rejects this empty request body (422).
+        assert status == (422 if expected == 200 and path.endswith("/issue") else expected)
 
 
 def test_role_demotion_takes_effect_without_waiting_for_token_expiry(client, db, active_user):

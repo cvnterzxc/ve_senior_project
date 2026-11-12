@@ -69,7 +69,8 @@ export default function Register() {
       {step === "details" ? (
         <form onSubmit={submitDetails} noValidate>
           <p className="kicker">Create account</p>
-          <h1 className="auth-title">Start your collection</h1>
+          <h1 className="auth-title">Start your collection.</h1>
+          <p className="auth-lead">Free welcome tokens on signup. No seed phrase to lose, no “wen moon.”</p>
           <Field
             id="email"
             label="University email"
@@ -114,7 +115,7 @@ export default function Register() {
             {busy ? "Creating…" : "Create account"}
           </button>
           <p className="auth-fineprint">
-            Tokens have no real-world value and can't be bought or cashed out.
+            Tokens have no real-world value and can’t be bought or cashed out. That’s not a bug, it’s the entire legal strategy.
           </p>
           <p className="auth-switch">
             Already have an account? <Link to="/login">Log in</Link>

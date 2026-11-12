@@ -1,18 +1,23 @@
-import { useState } from "react";
-import { getToken, setToken } from "../api.js";
+import { SiteFooter } from "../components/AppShell.jsx";
+import { Moon, Sun } from "../components/icons.jsx";
 import { Brand, Photo } from "../components/ui.jsx";
 import { sampleArt } from "../data/sampleArt.js";
 import { Link } from "../router.jsx";
+import { useTheme } from "../state.jsx";
 
 const STEPS = [
-  ["01", "Upload", "Each image is fingerprinted with SHA-256. An exact copy is rejected, so every piece is one of one."],
-  ["02", "Trade", "Buy and sell with tokens. Payment and ownership move in a single transaction, or not at all."],
-  ["03", "Provenance", "Every owner is on record, in a hash-chained ledger nobody can quietly rewrite."],
+  ["01", "Upload", "Every image is fingerprinted with SHA-256 the moment it lands. An exact copy is rejected, so each piece is unique."],
+  ["02", "Trade", "Buy and sell with tokens. Payment and ownership move in a single database transaction, or not at all. No “pending” limbo, no bridges, no prayers."],
+  ["03", "Provenance", "Every owner is on record in a hash-chained ledger nobody can quietly rewrite. Like a blockchain, minus the boiling oceans."],
 ];
 
-/** Tilted strip of photos joined edge to edge, looping forever behind the hero. */
+const NOT = [
+  ["Not a security", "We checked with nobody, but we’re confident."],
+  ["Not an investment", "Tokens can’t be bought or cashed out. Number never goes up in dollars."],
+];
+
+/** Endless strip of prints behind the hero. */
 function Ticker() {
-  // Four copies: half the track must be wider than the screen for a seamless loop.
   const copies = [0, 1, 2, 3];
   return (
     <div className="ticker" aria-hidden="true">
@@ -23,55 +28,55 @@ function Ticker() {
   );
 }
 
-export default function Home() {
-  const [signedIn, setSignedIn] = useState(() => Boolean(getToken()));
-
+export function ThemeToggle() {
+  const { theme, toggle } = useTheme();
   return (
-    <div className="home">
-      <section className="hero">
-        <Ticker />
+    <button
+      type="button"
+      className="icon-btn"
+      onClick={toggle}
+      aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+    >
+      {theme === "dark" ? <Sun /> : <Moon />}
+    </button>
+  );
+}
 
-        <header className="topbar">
+export default function Home() {
+  return (
+    <div className="landing">
+      <header className="appbar appbar-plain">
+        <div className="appbar-inner">
           <Brand />
-          <div className="topbar-spacer" />
-          {signedIn ? (
-            <button
-              type="button"
-              className="btn btn-ghost-dark"
-              onClick={() => {
-                setToken(null);
-                setSignedIn(false);
-              }}
-            >
-              Log out
-            </button>
-          ) : (
-            <>
-              <Link to="/login" className="topbar-link">Log in</Link>
-              <Link to="/register" className="btn btn-yellow">Create account</Link>
-            </>
-          )}
-        </header>
-
-        <div className="hero-body">
-          <h1 className="rise" style={{ "--d": 0 }}>nrt</h1>
-          <p className="hero-sub rise" style={{ "--d": 1 }}>not a real token</p>
-          <p className="hero-lead rise" style={{ "--d": 2 }}>
-            A marketplace for original student art. Make sure to spend your useless time to make fake money in the process.
-          </p>
-          {!signedIn && (
-            <div className="hero-cta rise" style={{ "--d": 3 }}>
-              <Link to="/register" className="btn btn-yellow btn-lg">Start collecting</Link>
-              <Link to="/login" className="btn btn-ghost-dark btn-lg">Log in</Link>
-            </div>
-          )}
-          <dl className="hero-meta rise" style={{ "--d": 4 }}>
-            <div><dt>Welcome balance</dt><dd>1000 nrt</dd></div>
-          </dl>
+          <div className="appbar-spacer" />
+          <div className="appbar-actions">
+            <ThemeToggle />
+            <Link to="/login" className="btn btn-ghost hide-xs">Log in</Link>
+            <Link to="/register" className="btn btn-yellow">Create account</Link>
+          </div>
         </div>
+      </header>
+
+      <section className="landing-hero">
+        <div className="page">
+          <p className="mono-kicker rise" style={{ "--d": 0 }}>Student art · Can't be copied</p>
+          <h1 className="display display-xl rise" style={{ "--d": 1 }}>
+            {/* Every piece here is one of one. */}
+            <span className="display-sub"> The money is not real though.</span>
+          </h1>
+          <p className="lead rise" style={{ "--d": 2 }}>
+            nrt is a marketplace for original student art, traded with tokens worth exactly $0.00. Upload your
+            work, collect your friends’, and enjoy all the thrill of a digital asset market at its finest.
+          </p>
+          <div className="btn-row rise" style={{ "--d": 3 }}>
+            <Link to="/register" className="btn btn-yellow btn-xl">Start collecting</Link>
+            <Link to="/login" className="btn btn-outline btn-xl">Log in</Link>
+          </div>
+        </div>
+        <Ticker />
       </section>
 
-      <section className="how" aria-label="How it works">
+      <section className="page how" aria-label="How it works">
         {STEPS.map(([n, title, text]) => (
           <div key={n} className="how-step">
             <span className="how-n">{n}</span>
@@ -81,10 +86,19 @@ export default function Home() {
         ))}
       </section>
 
-      <footer className="site-foot">
-        <span>Tokens are for this platform only and have no real-world value.</span>
-        <span>nrt · Senior Project, Fall 2026</span>
-      </footer>
+      <section className="page nots" aria-label="What nrt is not">
+        <h2 className="title-md">A few things nrt is not.</h2>
+        <div className="nots-grid">
+          {NOT.map(([title, text]) => (
+            <div key={title} className="card not-card">
+              <b>{title}</b>
+              <p className="muted">{text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <SiteFooter />
     </div>
   );
 }
