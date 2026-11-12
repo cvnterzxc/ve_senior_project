@@ -143,8 +143,10 @@ def test_admin_routes_enforce_current_database_role(client, db, active_user, rol
     assert client.get("/api/auth/me", headers=token_headers).json()["role"] == role
     for method, path in [("GET", "/api/admin/stats"), ("POST", "/api/admin/issue")]:
         assert client.request(method, path).status_code == 401
-        assert client.request(method, path, headers=token_headers).status_code == expected
-    # 501 for an admin is intentional: admin business features remain separate.
+        status = client.request(method, path, headers=token_headers).status_code
+        # An admin gets past the role check: stats is still a stub (501), while
+        # issuance is implemented and rejects this empty request body (422).
+        assert status == (422 if expected == 501 and path.endswith("/issue") else expected)
 
 
 def test_role_demotion_takes_effect_without_waiting_for_token_expiry(client, db, active_user):

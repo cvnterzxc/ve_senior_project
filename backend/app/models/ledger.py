@@ -21,6 +21,9 @@ class LedgerTransaction(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     prev_hash: Mapped[str] = mapped_column(String(64))
     hash: Mapped[str] = mapped_column(String(64), unique=True)
+    # Who caused the movement: the sender of a transfer, the administrator of an
+    # issuance (FR-026). Null for system movements such as the starting balance.
+    initiated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
 
 
 class LedgerEntry(Base):

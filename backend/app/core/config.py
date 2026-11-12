@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     allowed_email_domain: str = "university.edu"  # FR-003
     starting_balance: int = 100  # FR-011
     verification_code_ttl_minutes: int = 15
+    transfer_confirmation_ttl_minutes: int = 5  # FR-019: how long a preview can be confirmed
     smtp_host: str | None = None  # unset = local development codes in server logs
     smtp_port: int = 587
     smtp_starttls: bool = True

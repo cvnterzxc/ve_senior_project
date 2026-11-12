@@ -9,6 +9,7 @@ from app.services.wallet_service import (
     NotAuthorized,
     WalletNotFound,
     get_balance,
+    get_history,
     issue,
     transfer,
 )
@@ -175,3 +176,35 @@ def test_issuing_keeps_the_books_balanced(db, users, admin):
     transfer(db, alice.id, bob.id, 40)
 
     assert all_wallets() == before
+
+
+def test_ledger_records_who_initiated_the_movement(db, users, admin):
+    """FR-026: an issuance is traceable to the administrator behind it."""
+    alice, bob, _ = users
+    assert issue(db, admin.id, bob.id, 50).initiated_by == admin.id
+    assert transfer(db, alice.id, bob.id, 10).initiated_by == alice.id
+
+
+def test_history_lists_movements_newest_first(db, users, admin):
+    """FR-013, FR-015..018."""
+    alice, bob, carol = users
+    assert get_history(db, bob.id) == ([], 0)  # UC-03 alternative: empty history
+    with pytest.raises(WalletNotFound):
+        get_history(db, carol.id)
+
+    issue(db, admin.id, bob.id, 50)
+    transfer(db, bob.id, alice.id, 20)
+
+    items, total = get_history(db, bob.id)
+    assert total == 2
+    sent, issued = items
+    assert (sent["kind"], sent["direction"], sent["delta"], sent["amount"]) == ("transfer", "out", -20, 20)
+    assert sent["source"]["user_id"] == bob.id and sent["destination"]["user_id"] == alice.id
+    assert sent["destination"]["nickname"] == "alice"
+    assert sent["completed_at"] is not None
+    assert (issued["kind"], issued["direction"], issued["delta"]) == ("issuance", "in", 50)
+    assert issued["source"]["kind"] == "issuance" and issued["source"]["user_id"] is None
+
+    # Alice sees the same transfer from the other side; paging works.
+    assert get_history(db, alice.id)[0][0]["direction"] == "in"
+    assert [i["id"] for i in get_history(db, bob.id, limit=1, offset=1)[0]] == [issued["id"]]
