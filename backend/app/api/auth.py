@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.auth_schemas import (
+    AuthConfigResponse,
     CodeRequest,
     LoginRequest,
     NextStepResponse,
@@ -16,6 +17,16 @@ from app.models.user import User
 from app.services import auth_service, email_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.get("/config", response_model=AuthConfigResponse)
+def auth_config():
+    """Public registration rules used by the frontend. Never expose secrets."""
+    return {
+        "allowed_email_domain": settings.allowed_email_domain,
+        "starting_balance": settings.starting_balance,
+        "verification_code_ttl_minutes": settings.verification_code_ttl_minutes,
+    }
 
 
 @router.post("/register", response_model=NextStepResponse, status_code=201)

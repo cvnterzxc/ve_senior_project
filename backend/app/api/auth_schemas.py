@@ -41,3 +41,9 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
+
+
+class AuthConfigResponse(BaseModel):
+    allowed_email_domain: str
+    starting_balance: int
+    verification_code_ttl_minutes: int

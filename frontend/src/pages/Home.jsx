@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { getToken, setToken } from "../api.js";
+import { useEffect, useState } from "react";
+import { api } from "../api.js";
+import { ROLE_LABELS, useAuth } from "../auth.jsx";
 import { Brand, Photo } from "../components/ui.jsx";
 import { sampleArt } from "../data/sampleArt.js";
 import { Link } from "../router.jsx";
@@ -24,7 +25,25 @@ function Ticker() {
 }
 
 export default function Home() {
-  const [signedIn, setSignedIn] = useState(() => Boolean(getToken()));
+  const { user, status, error, config, retrySession, signOut } = useAuth();
+  const [wallet, setWallet] = useState(null);
+  const [walletError, setWalletError] = useState("");
+  const [walletAttempt, setWalletAttempt] = useState(0);
+
+  useEffect(() => {
+    setWallet(null);
+    setWalletError("");
+    if (!user) return;
+    const controller = new AbortController();
+    api("/wallet", undefined, { signal: controller.signal })
+      .then(setWallet)
+      .catch((error) => {
+        if (error.name !== "AbortError") setWalletError(error.message);
+      });
+    return () => controller.abort();
+  }, [user, walletAttempt]);
+
+  const signedIn = status === "authenticated";
 
   return (
     <div className="home">
@@ -34,17 +53,17 @@ export default function Home() {
         <header className="topbar">
           <Brand />
           <div className="topbar-spacer" />
-          {signedIn ? (
+          {status === "loading" ? <span className="session-label" role="status">Checking your account…</span> : signedIn ? (
+            <>
+            <span className="session-label">@{user.nickname}</span>
             <button
               type="button"
               className="btn btn-ghost-dark"
-              onClick={() => {
-                setToken(null);
-                setSignedIn(false);
-              }}
+              onClick={signOut}
             >
               Log out
             </button>
+            </>
           ) : (
             <>
               <Link to="/login" className="topbar-link">Log in</Link>
@@ -59,15 +78,34 @@ export default function Home() {
           <p className="hero-lead rise" style={{ "--d": 2 }}>
             A marketplace for original student art. Make sure to spend your useless time to make fake money in the process.
           </p>
-          {!signedIn && (
+          {status === "error" && <div className="account-notice" role="alert">
+            <p>{error}</p>
+            <button className="btn btn-yellow" type="button" onClick={retrySession}>Retry account check</button>
+            <button className="btn btn-ghost-dark" type="button" onClick={signOut}>Log out</button>
+          </div>}
+          {signedIn && <section className="account-summary" aria-label="Your account">
+            <p className="account-welcome">Welcome, {user.nickname}.</p>
+            <p className="account-role">{ROLE_LABELS[user.role]}</p>
+            <p className="account-permissions">{user.role === "admin"
+              ? "Your account has administrative and moderation permissions."
+              : user.role === "moderator"
+                ? "Your account has content moderation permissions."
+                : "Your personal account is active."}</p>
+            <dl className="account-wallet"><div><dt>Your wallet balance</dt><dd>
+              {wallet ? `${wallet.balance.toLocaleString()} nrt` : walletError ? "Unavailable" : "Loading…"}
+            </dd></div></dl>
+            {walletError && <div role="alert"><p>{walletError}</p><button className="btn btn-ghost-dark" type="button"
+              onClick={() => setWalletAttempt((attempt) => attempt + 1)}>Retry balance</button></div>}
+          </section>}
+          {status === "guest" && (
             <div className="hero-cta rise" style={{ "--d": 3 }}>
               <Link to="/register" className="btn btn-yellow btn-lg">Start collecting</Link>
               <Link to="/login" className="btn btn-ghost-dark btn-lg">Log in</Link>
             </div>
           )}
-          <dl className="hero-meta rise" style={{ "--d": 4 }}>
-            <div><dt>Welcome balance</dt><dd>1000 nrt</dd></div>
-          </dl>
+          {!signedIn && config && <dl className="hero-meta rise" style={{ "--d": 4 }}>
+            <div><dt>Starting tokens after email verification</dt><dd>{config.starting_balance.toLocaleString()} nrt</dd></div>
+          </dl>}
         </div>
       </section>
 

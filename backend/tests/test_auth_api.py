@@ -39,6 +39,18 @@ def headers(user):
     return {"Authorization": "Bearer " + auth_service.create_access_token(user)}
 
 
+def test_public_auth_config_contains_only_registration_rules(client, monkeypatch):
+    monkeypatch.setattr(settings, "allowed_email_domain", "campus.example.edu")
+    monkeypatch.setattr(settings, "starting_balance", 250)
+    response = client.get("/api/auth/config")
+    assert response.status_code == 200
+    assert response.json() == {
+        "allowed_email_domain": "campus.example.edu",
+        "starting_balance": 250,
+        "verification_code_ttl_minutes": settings.verification_code_ttl_minutes,
+    }
+
+
 def test_registration_to_authenticated_session(client, db, inbox):
     response = client.post("/api/auth/register", json={
         "email": EMAIL, "nickname": "api_student", "password": PASSWORD,

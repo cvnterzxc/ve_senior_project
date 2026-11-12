@@ -2,36 +2,45 @@ import { useState } from "react";
 import { api } from "../api.js";
 import AuthLayout from "../components/AuthLayout.jsx";
 import { Field } from "../components/ui.jsx";
-import { Link, navigate } from "../router.jsx";
+import { Link } from "../router.jsx";
+import { ROLE_LABELS, useAuth } from "../auth.jsx";
 
 // Same rules as auth_service.register(); the server checks them again.
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const NICKNAME_RE = /^[A-Za-z0-9_]{3,50}$/;
 
-function validate({ email, nickname, password, confirm }) {
+function validate({ email, nickname, password, confirm }, domain) {
   const errors = {};
   if (!EMAIL_RE.test(email.trim())) errors.email = "Enter a valid email address.";
+  else if (domain && !email.trim().toLowerCase().endsWith(`@${domain}`)) {
+    errors.email = `Use your @${domain} email address.`;
+  }
   if (!NICKNAME_RE.test(nickname)) errors.nickname = "3–50 letters, digits or _.";
   const bytes = new TextEncoder().encode(password).length;
-  if (bytes < 8 || bytes > 72) errors.password = "Use 8–72 characters.";
+  if (Array.from(password).length < 8) errors.password = "Use at least 8 characters.";
+  else if (bytes > 72) errors.password = "This password is too long. Try fewer characters.";
   if (confirm !== password) errors.confirm = "Passwords don't match.";
   return errors;
 }
 
 /** UC-01: create a pending account, then confirm the emailed code. */
 export default function Register() {
+  const { config, configError, retryConfig } = useAuth();
   const [step, setStep] = useState("details"); // details | verify
   const [form, setForm] = useState({ email: "", nickname: "", password: "", confirm: "" });
   const [touched, setTouched] = useState(false);
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [activatedUser, setActivatedUser] = useState(null);
 
-  const errors = touched ? validate(form) : {};
+  const errors = touched ? validate(form, config?.allowed_email_domain) : {};
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
   async function run(fn) {
     setError("");
+    setNotice("");
     setBusy(true);
     try {
       await fn();
@@ -45,31 +54,55 @@ export default function Register() {
   const submitDetails = (e) => {
     e.preventDefault();
     setTouched(true);
-    if (Object.keys(validate(form)).length) return;
+    if (busy || !config || Object.keys(validate(form, config.allowed_email_domain)).length) return;
     run(async () => {
       await api("/auth/register", {
         email: form.email.trim(),
         nickname: form.nickname,
         password: form.password,
-      });
+      }, { token: null });
       setStep("verify");
     });
   };
 
   const submitCode = (e) => {
     e.preventDefault();
+    if (busy || code.length !== 6) return;
     run(async () => {
-      await api("/auth/verify", { email: form.email.trim(), code });
-      navigate(`/login?verified&email=${encodeURIComponent(form.email.trim())}`);
+      const user = await api("/auth/verify", { email: form.email.trim(), code }, { token: null });
+      setActivatedUser(user);
+      setForm((form) => ({ ...form, password: "", confirm: "" }));
+      setCode("");
+      setStep("complete");
     });
   };
+
+  if (step === "complete") {
+    return (
+      <AuthLayout aside="Your account is ready">
+        <p className="kicker">Email verified</p>
+        <h1 className="auth-title">Welcome, {activatedUser.nickname}.</h1>
+        <div className="notice notice-ok" role="status">
+          Your {ROLE_LABELS[activatedUser.role]} account is active. Your wallet has been created
+          {config ? ` with ${config.starting_balance.toLocaleString()} starting nrt` : ""}.
+        </div>
+        <p className="auth-lead">Log in and complete the second verification step to access your account.</p>
+        <Link className="btn btn-yellow btn-lg btn-block" to={`/login?email=${encodeURIComponent(activatedUser.email)}`}>
+          Continue to login
+        </Link>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout aside="Join the virtual economy">
       {step === "details" ? (
-        <form onSubmit={submitDetails} noValidate>
+        <form onSubmit={submitDetails} noValidate aria-busy={busy}>
           <p className="kicker">Create account</p>
           <h1 className="auth-title">Start your collection</h1>
+          {configError && <p className="notice notice-error" role="alert">
+            {configError} <button type="button" className="link-btn" onClick={retryConfig}>Try again</button>
+          </p>}
           <Field
             id="email"
             label="University email"
@@ -77,9 +110,11 @@ export default function Register() {
             autoComplete="email"
             value={form.email}
             onChange={set("email")}
-            hint="Only university addresses can register."
+            hint={config ? `Use your @${config.allowed_email_domain} address.` : "Loading registration requirements…"}
             error={errors.email}
             autoFocus
+            disabled={busy}
+            required
           />
           <Field
             id="nickname"
@@ -89,6 +124,8 @@ export default function Register() {
             onChange={set("nickname")}
             hint="Shown on your art, e.g. @aliya_k"
             error={errors.nickname}
+            disabled={busy}
+            required
           />
           <Field
             id="password"
@@ -99,6 +136,8 @@ export default function Register() {
             onChange={set("password")}
             hint="At least 8 characters."
             error={errors.password}
+            disabled={busy}
+            required
           />
           <Field
             id="confirm"
@@ -108,9 +147,11 @@ export default function Register() {
             value={form.confirm}
             onChange={set("confirm")}
             error={errors.confirm}
+            disabled={busy}
+            required
           />
           {error && <p className="notice notice-error" role="alert">{error}</p>}
-          <button className="btn btn-yellow btn-lg btn-block" disabled={busy}>
+          <button className="btn btn-yellow btn-lg btn-block" disabled={busy || !config}>
             {busy ? "Creating…" : "Create account"}
           </button>
           <p className="auth-fineprint">
@@ -121,7 +162,7 @@ export default function Register() {
           </p>
         </form>
       ) : (
-        <form onSubmit={submitCode} noValidate>
+        <form onSubmit={submitCode} noValidate aria-busy={busy}>
           <p className="kicker">Verify email</p>
           <h1 className="auth-title">One last step.</h1>
           <p className="auth-lead">
@@ -138,8 +179,11 @@ export default function Register() {
             value={code}
             onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
             autoFocus
+            disabled={busy}
+            required
           />
           {error && <p className="notice notice-error" role="alert">{error}</p>}
+          {notice && <p className="notice notice-ok" role="status">{notice}</p>}
           <button className="btn btn-yellow btn-lg btn-block" disabled={busy || code.length !== 6}>
             {busy ? "Verifying…" : "Verify and continue"}
           </button>
@@ -149,19 +193,22 @@ export default function Register() {
               type="button"
               className="link-btn"
               disabled={busy}
-              onClick={() =>
-                run(() =>
-                  api("/auth/register", {
+              onClick={() => run(async () => {
+                  await api("/auth/register", {
                     email: form.email.trim(),
                     nickname: form.nickname,
                     password: form.password,
-                  })
-                )
-              }
+                  }, { token: null });
+                  setCode("");
+                  setNotice("A new code has been sent. Use the most recent code.");
+                })}
             >
               Send a new code
             </button>
           </p>
+          <p className="auth-switch"><button type="button" className="link-btn" disabled={busy} onClick={() => {
+            setStep("details"); setCode(""); setError(""); setNotice("");
+          }}>Change registration details</button></p>
         </form>
       )}
     </AuthLayout>
