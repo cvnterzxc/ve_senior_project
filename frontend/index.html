@@ -4,12 +4,22 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/nrt-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#2b2d2f" />
+    <meta name="theme-color" content="#f7f7f5" />
+    <meta name="description" content="nrt — a marketplace for original student art, traded for tokens worth exactly nothing." />
+    <script>
+      // Apply the saved theme before first paint, so dark mode never flashes white.
+      (function () {
+        var pref = null;
+        try { pref = localStorage.getItem("nrt.theme"); } catch (e) {}
+        var dark = pref ? pref === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
     />
     <title>nrt · not a real token</title>
   </head>

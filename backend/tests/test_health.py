@@ -11,6 +11,6 @@ def test_health():
     assert response.json()["status"] == "ok"
 
 
-def test_stub_returns_501():
-    response = client.post("/api/listings/1/purchase")
-    assert response.status_code == 501
+def test_marketplace_requires_authentication():
+    response = client.post("/api/listings/1/purchase", json={"expected_price": 1})
+    assert response.status_code == 401

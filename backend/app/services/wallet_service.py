@@ -88,9 +88,12 @@ def get_history(
     return items, total
 
 
-def _move(db: Session, sender_id: int, receiver_id: int, amount: int) -> LedgerTransaction:
+def _move(
+    db: Session, sender_id: int, receiver_id: int, amount: int, kind: str = "transfer"
+) -> LedgerTransaction:
     """Debit, credit and ledger record of a transfer. Does NOT commit or roll back:
-    the caller owns the transaction, so it can include other changes in it."""
+    the caller owns the transaction, so it can include other changes in it (the
+    marketplace uses it with kind="purchase" next to the ownership change)."""
     if amount <= 0:
         raise InvalidTransfer("amount must be positive")
     if sender_id == receiver_id:
@@ -124,7 +127,7 @@ def _move(db: Session, sender_id: int, receiver_id: int, amount: int) -> LedgerT
     # recordTransfer(): same transaction as the balance update.
     return ledger_service.record_transaction(
         db,
-        "transfer",
+        kind,
         [(sender.id, -amount), (receiver.id, amount)],
         initiated_by=sender_id,
     )
