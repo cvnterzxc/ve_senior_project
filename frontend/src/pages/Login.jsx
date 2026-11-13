@@ -1,15 +1,17 @@
 import { useState } from "react";
 import { api } from "../api.js";
-import { useAuth } from "../auth.jsx";
 import AuthLayout from "../components/AuthLayout.jsx";
 import { Field } from "../components/ui.jsx";
 import { Link, navigate } from "../router.jsx";
+import { useSession } from "../state.jsx";
 
 /** UC-02: password, then a 6-digit code sent by email (MFA). */
 export default function Login({ search }) {
   const { signIn, config } = useAuth();
   const initialEmail = new URLSearchParams(search).get("email") ?? "";
   const justVerified = new URLSearchParams(search).has("verified");
+  const next = new URLSearchParams(search).get("next");
+  const { signIn } = useSession();
 
   const [step, setStep] = useState("password"); // password | code
   const [email, setEmail] = useState(initialEmail);
@@ -45,10 +47,10 @@ export default function Login({ search }) {
     e.preventDefault();
     if (busy || code.length !== 6) return;
     run(async () => {
-      const data = await api("/auth/mfa", { email: email.trim(), code }, { token: null });
+      const data = await api("/auth/mfa", { email: email.trim(), code });
       signIn(data.access_token);
-      setPassword("");
-      navigate("/");
+      // Only same-site paths, never an absolute URL from the query string.
+      navigate(next && next.startsWith("/") && !next.startsWith("//") ? next : "/explore", { replace: true });
     });
   };
 
@@ -57,10 +59,11 @@ export default function Login({ search }) {
       {step === "password" ? (
         <form onSubmit={submitPassword} noValidate aria-busy={busy}>
           <p className="kicker">Log in</p>
-          <h1 className="auth-title">Good to see you</h1>
+          <h1 className="auth-title">Good to see you.</h1>
+          <p className="auth-lead">Your collection is exactly where you left it, and worth exactly what it was.</p>
           {justVerified && (
             <p className="notice notice-ok" role="status">
-              Email verified. Your account and wallet are ready. Log in to start.
+              Email verified. Your wallet is open and your welcome tokens are in it. Log in to start.
             </p>
           )}
           <Field
