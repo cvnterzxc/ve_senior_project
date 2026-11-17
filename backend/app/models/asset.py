@@ -13,17 +13,19 @@ class PermanentFieldChanged(ValueError):
 class Asset(Base):
     __tablename__ = "assets"
 
-    # Fixed at registration and never updated: the fingerprint, and the stored
-    # file it names. active_history keeps the old value even when it was not
-    # loaded, so a change is always detected before the UPDATE is sent.
-    PERMANENT_FIELDS = ("sha256", "storage_key")
+    # Fixed at registration and never updated: the fingerprint, the stored file
+    # it names, and who created the asset. active_history keeps the old value
+    # even when it was not loaded, so a change is always detected before the
+    # UPDATE is sent. (owner_id is not here: it changes on every sale.)
+    PERMANENT_FIELDS = ("sha256", "storage_key", "creator_id")
 
     id: Mapped[int] = mapped_column(primary_key=True)
     sha256: Mapped[str] = mapped_column(String(64), unique=True, active_history=True)  # FR-031..036
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(Text)
     storage_key: Mapped[str] = mapped_column(String(255), active_history=True)
-    creator_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    # The uploading user (FR-037); stays the creator after any number of sales.
+    creator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), active_history=True)
     # A single NOT NULL column means exactly one current owner (FR-039).
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -31,7 +33,8 @@ class Asset(Base):
 
 @event.listens_for(Asset, "before_update")
 def _keep_permanent_fields(mapper, connection, asset: Asset) -> None:
-    """FR-036: the image hash is part of the asset's permanent record.
+    """FR-036, FR-037: the image hash and the creator are part of the asset's
+    permanent record.
 
     Guards ORM updates (the only way the app changes assets). A raw SQL or bulk
     UPDATE bypasses it; a database trigger would cover that once migrations exist.

@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import settings
 from app.core.db import get_db
 from app.main import app
-from app.models import Asset, DuplicateAttempt, OwnershipHistory, User
+from app.models import Asset, DuplicateAttempt, OwnershipHistory, User, Wallet
 from app.models.asset import PermanentFieldChanged
 from app.services import asset_service, auth_service
 
@@ -982,3 +982,99 @@ def test_fr036_other_fields_can_still_change_and_the_hash_stays(db, registered, 
     asset = db.get(Asset, body["id"])
     assert (asset.owner_id, asset.title) == (buyer.id, "Renamed")
     assert stored_row(db, body["id"]).sha256 == body["sha256"]
+
+
+# --- FR-037: the uploading user is identified as the asset's creator ---
+
+
+def give_wallet(db, user, balance):
+    db.add(Wallet(user_id=user.id, balance=balance))
+    db.commit()
+
+
+def sell(client, seller, buyer, asset_id, price=10):
+    """List the asset and buy it through the real market API (UC-07, UC-10)."""
+    listing = client.post("/api/listings", json={"asset_id": asset_id, "price": price}, headers=auth(seller))
+    assert listing.status_code == 201, listing.text
+    res = client.post(
+        f"/api/listings/{listing.json()['id']}/purchase", json={"expected_price": price}, headers=auth(buyer)
+    )
+    assert res.status_code == 200, res.text
+
+
+def test_fr037_uploader_is_recorded_as_creator(client, db, make_user):
+    artist = make_user("fr037_artist")
+
+    res = upload(client, auth(artist), image=png(370))
+
+    assert res.status_code == 201, res.text
+    assert res.json()["creator"] == {"id": artist.id, "nickname": artist.nickname}
+    assert db.get(Asset, res.json()["id"]).creator_id == artist.id
+
+
+def test_fr037_each_user_is_creator_of_their_own_uploads(client, make_user):
+    alice, bob = make_user("fr037_alice"), make_user("fr037_bob")
+
+    a = upload(client, auth(alice), image=png(371)).json()
+    b = upload(client, auth(bob), image=png(372)).json()
+
+    assert a["creator"]["id"] == alice.id
+    assert b["creator"]["id"] == bob.id
+
+
+def test_fr037_creator_comes_from_the_token_not_from_the_request(client, make_user):
+    """A client cannot name someone else as the creator (or owner) of its upload."""
+    artist, victim = make_user("fr037_real"), make_user("fr037_victim")
+
+    res = upload(
+        client, auth(artist), image=png(373),
+        creator_id=str(victim.id), owner_id=str(victim.id), creator=victim.nickname,
+    )
+
+    assert res.status_code == 201, res.text
+    assert res.json()["creator"]["id"] == artist.id
+    assert res.json()["owner"]["id"] == artist.id
+
+
+def test_fr037_creator_stays_after_the_asset_is_sold(client, db, make_user):
+    artist, buyer = make_user("fr037_seller"), make_user("fr037_buyer")
+    give_wallet(db, artist, 0)
+    give_wallet(db, buyer, 100)
+    asset_id = upload(client, auth(artist), image=png(374)).json()["id"]
+
+    sell(client, artist, buyer, asset_id)
+
+    detail = client.get(f"/api/assets/{asset_id}", headers=auth(buyer)).json()
+    assert detail["owner"]["id"] == buyer.id
+    assert detail["creator"]["id"] == artist.id
+    # The new owner's collection still credits the original artist.
+    mine = client.get("/api/assets/mine", headers=auth(buyer)).json()["items"]
+    assert [a["creator"]["nickname"] for a in mine if a["id"] == asset_id] == [artist.nickname]
+
+
+def test_fr037_profile_counts_created_assets_separately_from_owned(client, db, make_user):
+    artist, buyer = make_user("fr037_count_a"), make_user("fr037_count_b")
+    give_wallet(db, artist, 0)
+    give_wallet(db, buyer, 100)
+    first = upload(client, auth(artist), image=png(375)).json()["id"]
+    upload(client, auth(artist), image=png(376))
+
+    sell(client, artist, buyer, first)
+
+    seller_profile = client.get(f"/api/users/{artist.nickname}", headers=auth(buyer)).json()
+    buyer_profile = client.get(f"/api/users/{buyer.nickname}", headers=auth(artist)).json()
+    assert (seller_profile["created"], seller_profile["owned"]) == (2, 1)
+    assert (buyer_profile["created"], buyer_profile["owned"]) == (0, 1)
+
+
+def test_fr037_creator_cannot_be_changed(db, client, make_user):
+    artist, other = make_user("fr037_perm_a"), make_user("fr037_perm_b")
+    asset_id = upload(client, auth(artist), image=png(377)).json()["id"]
+    asset = db.get(Asset, asset_id)
+
+    asset.creator_id = other.id
+    with pytest.raises(PermanentFieldChanged):
+        db.commit()
+    db.rollback()
+
+    assert db.execute(text("SELECT creator_id FROM assets WHERE id = :id"), {"id": asset_id}).scalar() == artist.id
