@@ -67,10 +67,10 @@ def asset_detail(asset_id: int, _: User = Depends(get_current_user), db: Session
 @router.get("/{asset_id}/history")
 def ownership_history(asset_id: int, _: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """UC-12: current and previous owners, oldest first (FR-042)."""
-    try:
-        asset_service.image_file(db, asset_id)  # 404 for unknown ids
-    except asset_service.AssetNotFound:
-        raise _not_found() from None
+    # Checks the database, not the image file: provenance stays visible even if
+    # the stored file is missing.
+    if not asset_service.asset_exists(db, asset_id):
+        raise _not_found()
     return {"items": asset_service.ownership_history(db, asset_id)}
 
 
