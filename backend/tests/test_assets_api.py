@@ -1590,3 +1590,107 @@ def test_fr042_history_is_shown_even_if_the_image_file_is_missing(client, db, ma
     assert res.status_code == 200, res.text
     assert [h["event"] for h in res.json()["items"]] == ["registered"]
     assert client.get(f"/api/assets/{asset_id}/image").status_code == 404  # only the image is gone
+
+
+# --- FR-043: all assets currently owned by the authenticated user are displayed ---
+
+
+def mine(client, user):
+    res = client.get("/api/assets/mine", headers=auth(user))
+    assert res.status_code == 200, res.text
+    return res.json()["items"]
+
+
+def test_fr043_new_user_has_an_empty_collection(client, make_user):
+    newcomer = make_user("fr043_new")
+
+    assert mine(client, newcomer) == []
+
+
+def test_fr043_collection_lists_every_owned_asset_newest_first(client, make_user):
+    artist = make_user("fr043_all")
+    ids = [upload(client, auth(artist), image=png(seed)).json()["id"] for seed in range(430, 435)]
+
+    assert [a["id"] for a in mine(client, artist)] == list(reversed(ids))
+
+
+def test_fr043_collection_is_not_truncated(client, make_user):
+    """'All' assets: no hidden page size cuts the list short."""
+    artist = make_user("fr043_many")
+    ids = {upload(client, auth(artist), image=png(seed)).json()["id"] for seed in range(1000, 1060)}
+
+    assert {a["id"] for a in mine(client, artist)} == ids
+
+
+def test_fr043_collection_reflects_purchases_and_sales(client, db, make_user):
+    """Bought assets appear (even though someone else created them); sold ones disappear."""
+    artist, collector = make_user("fr043_trade_a"), make_user("fr043_trade_b")
+    give_wallet(db, artist, 0)
+    give_wallet(db, collector, 100)
+    kept = upload(client, auth(artist), image=png(436)).json()["id"]
+    sold = upload(client, auth(artist), image=png(437)).json()["id"]
+
+    sell(client, artist, collector, sold)
+
+    assert [a["id"] for a in mine(client, artist)] == [kept]
+    [bought] = mine(client, collector)
+    assert bought["id"] == sold
+    assert bought["owner"]["id"] == collector.id
+    assert bought["creator"]["id"] == artist.id
+
+
+def test_fr043_collection_shows_only_the_signed_in_users_assets(client, make_user):
+    alice, bob = make_user("fr043_alice"), make_user("fr043_bob")
+    alices = upload(client, auth(alice), image=png(438)).json()["id"]
+    bobs = upload(client, auth(bob), image=png(439)).json()["id"]
+
+    assert [a["id"] for a in mine(client, alice)] == [alices]
+    assert [a["id"] for a in mine(client, bob)] == [bobs]
+
+
+def test_fr043_collection_item_has_what_the_page_needs(client, make_user):
+    artist = make_user("fr043_card")
+    asset = upload(client, auth(artist), image=png(440), title="Card", description="Desc").json()
+
+    [item] = mine(client, artist)
+
+    assert item["id"] == asset["id"]
+    assert (item["title"], item["description"]) == ("Card", "Desc")
+    assert item["sha256"] == asset["sha256"]
+    assert item["image_url"] == f"/api/assets/{asset['id']}/image"
+    assert item["owner"] == item["creator"] == {"id": artist.id, "nickname": artist.nickname}
+    assert item["listing"] is None
+
+
+def test_fr043_collection_shows_which_assets_are_listed(client, make_user):
+    artist = make_user("fr043_listed")
+    listed = upload(client, auth(artist), image=png(441)).json()["id"]
+    unlisted = upload(client, auth(artist), image=png(442)).json()["id"]
+    listing_id = client.post("/api/listings", json={"asset_id": listed, "price": 12}, headers=auth(artist)).json()["id"]
+
+    by_id = {a["id"]: a for a in mine(client, artist)}
+
+    assert by_id[listed]["listing"]["id"] == listing_id
+    assert by_id[listed]["listing"]["price"] == 12
+    assert by_id[unlisted]["listing"] is None
+
+
+def test_fr043_listed_asset_is_still_owned_until_sold(client, make_user):
+    """Putting an asset up for sale does not remove it from the collection."""
+    artist = make_user("fr043_still")
+    asset_id = upload(client, auth(artist), image=png(443)).json()["id"]
+    client.post("/api/listings", json={"asset_id": asset_id, "price": 5}, headers=auth(artist))
+
+    assert [a["id"] for a in mine(client, artist)] == [asset_id]
+
+
+def test_fr043_collection_requires_sign_in(client):
+    assert client.get("/api/assets/mine").status_code == 401
+
+
+def test_fr043_collection_works_even_if_an_image_file_is_missing(client, db, make_user, tmp_path):
+    artist = make_user("fr043_nofile")
+    asset_id = upload(client, auth(artist), image=png(444)).json()["id"]
+    (tmp_path / db.get(Asset, asset_id).storage_key).unlink()
+
+    assert [a["id"] for a in mine(client, artist)] == [asset_id]
