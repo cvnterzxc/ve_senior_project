@@ -557,3 +557,89 @@ def test_fr032_precheck_requires_authentication(client):
     res = client.get("/api/assets/fingerprint/" + "a" * 64)
 
     assert res.status_code == 401
+
+
+# --- FR-033: registration is rejected when the image hash is already registered ---
+
+
+def ownership_count(db):
+    return db.scalar(select(func.count()).select_from(OwnershipHistory))
+
+
+def test_fr033_duplicate_is_rejected_with_409_and_points_to_the_original(client, make_user):
+    alice, bob = make_user("fr033_alice"), make_user("fr033_bob")
+    original = upload(client, auth(alice), image=png(333)).json()
+
+    res = upload(client, auth(bob), image=png(333))
+
+    assert res.status_code == 409
+    assert res.json()["detail"] == {"message": "This image is already registered", "asset_id": original["id"]}
+
+
+def test_fr033_owner_cannot_register_the_same_image_twice(client, make_user):
+    artist = make_user("fr033_twice")
+    assert upload(client, auth(artist), image=png(334)).status_code == 201
+
+    res = upload(client, auth(artist), image=png(334), title="Second try")
+
+    assert res.status_code == 409
+
+
+def test_fr033_rejected_duplicate_creates_no_asset_and_no_ownership(client, db, make_user):
+    alice, bob = make_user("fr033_none_a"), make_user("fr033_none_b")
+    upload(client, auth(alice), image=png(335))
+    assets, history = asset_count(db), ownership_count(db)
+
+    upload(client, auth(bob), image=png(335), title="Mine now?")
+
+    assert asset_count(db) == assets
+    assert ownership_count(db) == history
+    assert db.scalar(select(func.count()).select_from(Asset).where(Asset.creator_id == bob.id)) == 0
+
+
+def test_fr033_rejected_duplicate_leaves_the_original_untouched(client, db, make_user, tmp_path):
+    alice, bob = make_user("fr033_keep_a"), make_user("fr033_keep_b")
+    original = upload(client, auth(alice), image=png(336), title="Original", description="By Alice").json()
+    files = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
+
+    upload(client, auth(bob), image=png(336), title="Stolen", description="By Bob")
+
+    asset = db.get(Asset, original["id"])
+    db.refresh(asset)
+    assert (asset.title, asset.description) == ("Original", "By Alice")
+    assert asset.creator_id == alice.id and asset.owner_id == alice.id
+    assert {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()} == files  # file not rewritten
+    history = client.get(f"/api/assets/{original['id']}/history", headers=auth(alice)).json()["items"]
+    assert [h["owner"]["nickname"] for h in history] == [alice.nickname]
+
+
+def test_fr033_duplicate_is_rejected_even_when_both_pass_the_first_check(client, db, make_user, monkeypatch):
+    """Race: two uploads of the same image at once both see "no match", then both insert.
+    The UNIQUE constraint on assets.sha256 lets only one through; the other gets 409."""
+    alice, bob = make_user("fr033_race_a"), make_user("fr033_race_b")
+    image = png(337)
+    digest = hashlib.sha256(image).hexdigest()
+    real_store = asset_service._store_file
+    winner = {}
+
+    def store_then_lose_the_race(storage_key, data):
+        real_store(storage_key, data)
+        # Alice's request commits first, after Bob's request already checked the hash.
+        asset = Asset(
+            sha256=digest, title="Alice", description="first", storage_key=storage_key,
+            creator_id=alice.id, owner_id=alice.id,
+        )
+        db.add(asset)
+        db.commit()
+        winner["id"] = asset.id
+
+    monkeypatch.setattr(asset_service, "_store_file", store_then_lose_the_race)
+    attempts = duplicate_attempt_count(db)
+
+    res = upload(client, auth(bob), image=image)
+
+    assert res.status_code == 409
+    assert res.json()["detail"]["asset_id"] == winner["id"]
+    assert db.scalar(select(func.count()).select_from(Asset).where(Asset.sha256 == digest)) == 1
+    assert db.get(Asset, winner["id"]).creator_id == alice.id
+    assert duplicate_attempt_count(db) == attempts + 1
