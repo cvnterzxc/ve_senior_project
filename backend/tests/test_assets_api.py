@@ -9,12 +9,14 @@ import zlib
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, text
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
 from app.core.db import get_db
 from app.main import app
 from app.models import Asset, DuplicateAttempt, OwnershipHistory, User
+from app.models.asset import PermanentFieldChanged
 from app.services import asset_service, auth_service
 
 
@@ -870,3 +872,113 @@ def test_fr035_after_a_failed_attempt_the_same_image_can_still_be_registered(
     res = upload(client, auth(artist), image=png(354))
 
     assert res.status_code == 201, res.text
+
+
+# --- FR-036: the image hash is stored as part of the asset's permanent record ---
+
+
+@pytest.fixture
+def registered(client, make_user):
+    """An asset registered through the API, plus its creator."""
+    artist = make_user("fr036_artist")
+    body = upload(client, auth(artist), image=png(360)).json()
+    return body, artist
+
+
+def stored_row(db, asset_id):
+    """Read straight from the table, bypassing the ORM's cached objects."""
+    return db.execute(
+        text("SELECT sha256, storage_key FROM assets WHERE id = :id"), {"id": asset_id}
+    ).one()
+
+
+def test_fr036_hash_is_stored_in_the_asset_row(db, registered):
+    body, _ = registered
+
+    row = stored_row(db, body["id"])
+
+    assert row.sha256 == hashlib.sha256(png(360)).hexdigest() == body["sha256"]
+    assert row.storage_key == f"{row.sha256}.png"
+
+
+def test_fr036_hash_is_returned_wherever_the_asset_is_shown(client, registered):
+    body, artist = registered
+
+    detail = client.get(f"/api/assets/{body['id']}", headers=auth(artist)).json()
+    mine = client.get("/api/assets/mine", headers=auth(artist)).json()["items"]
+
+    assert detail["sha256"] == body["sha256"]
+    assert [a["sha256"] for a in mine if a["id"] == body["id"]] == [body["sha256"]]
+
+
+def test_fr036_database_requires_a_hash_for_every_asset(db, make_user):
+    artist = make_user("fr036_null")
+
+    with pytest.raises(IntegrityError), db.begin_nested():
+        db.add(Asset(title="t", description="d", storage_key="x.png", creator_id=artist.id, owner_id=artist.id))
+        db.flush()
+
+
+def test_fr036_database_keeps_hashes_unique(db, registered):
+    """Even code that skips the service cannot register the same hash twice."""
+    body, artist = registered
+
+    with pytest.raises(IntegrityError), db.begin_nested():
+        db.add(Asset(
+            sha256=body["sha256"], title="copy", description="d", storage_key="copy.png",
+            creator_id=artist.id, owner_id=artist.id,
+        ))
+        db.flush()
+
+
+@pytest.mark.parametrize(("field", "value"), [("sha256", "0" * 64), ("storage_key", "other.png")])
+def test_fr036_hash_and_file_cannot_be_changed(db, registered, field, value):
+    body, _ = registered
+    asset = db.get(Asset, body["id"])
+    original = stored_row(db, body["id"])
+
+    setattr(asset, field, value)
+    with pytest.raises(PermanentFieldChanged):
+        db.commit()
+    db.rollback()
+
+    assert stored_row(db, body["id"]) == original
+
+
+def test_fr036_change_is_caught_even_when_the_old_value_was_not_loaded(db, registered):
+    body, _ = registered
+    asset = db.get(Asset, body["id"])
+    db.expire(asset)  # old value no longer in memory
+
+    asset.sha256 = "f" * 64
+    with pytest.raises(PermanentFieldChanged):
+        db.flush()
+    db.rollback()
+
+    assert stored_row(db, body["id"]).sha256 == body["sha256"]
+
+
+def test_fr036_writing_the_same_hash_again_is_allowed(db, registered):
+    body, _ = registered
+    asset = db.get(Asset, body["id"])
+
+    asset.sha256 = body["sha256"]
+    db.commit()
+
+    assert stored_row(db, body["id"]).sha256 == body["sha256"]
+
+
+def test_fr036_other_fields_can_still_change_and_the_hash_stays(db, registered, make_user):
+    """Ownership changes (FR-038/041) and edits must keep working; the hash survives them."""
+    body, _ = registered
+    buyer = make_user("fr036_buyer")
+    asset = db.get(Asset, body["id"])
+
+    asset.owner_id = buyer.id
+    asset.title = "Renamed"
+    db.commit()
+
+    db.expire_all()
+    asset = db.get(Asset, body["id"])
+    assert (asset.owner_id, asset.title) == (buyer.id, "Renamed")
+    assert stored_row(db, body["id"]).sha256 == body["sha256"]
