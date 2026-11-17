@@ -276,3 +276,95 @@ def test_fr029_missing_title_is_checked_before_the_image(client, db, make_user, 
     assert res.status_code == 400
     assert set(tmp_path.iterdir()) == stored
     assert duplicate_attempt_count(db) == attempts
+
+
+# --- FR-030: every uploaded asset requires a description ---
+
+
+def test_fr030_description_is_saved_with_the_asset(client, db, make_user):
+    artist = make_user("fr030_ok")
+
+    res = upload(client, auth(artist), description="Ink on paper, 2026.", image=png(300))
+
+    assert res.status_code == 201, res.text
+    assert res.json()["description"] == "Ink on paper, 2026."
+    assert db.get(Asset, res.json()["id"]).description == "Ink on paper, 2026."
+
+
+def test_fr030_description_keeps_inner_lines_but_is_trimmed(client, db, make_user):
+    artist = make_user("fr030_lines")
+
+    res = upload(client, auth(artist), description="\n  Line one.\n\nLine two.  \n", image=png(301))
+
+    assert res.status_code == 201, res.text
+    assert db.get(Asset, res.json()["id"]).description == "Line one.\n\nLine two."
+
+
+def test_fr030_missing_description_is_rejected(client, db, make_user):
+    artist = make_user("fr030_missing")
+    before = asset_count(db)
+
+    res = client.post(
+        "/api/assets",
+        files={"image": ("art.png", png(302), "image/png")},
+        data={"title": "No description"},
+        headers=auth(artist),
+    )
+
+    assert res.status_code == 422
+    assert res.json()["detail"][0]["loc"] == ["body", "description"]
+    assert asset_count(db) == before
+
+
+def test_fr030_empty_description_is_rejected(client, db, make_user):
+    artist = make_user("fr030_empty")
+    before = asset_count(db)
+
+    res = upload(client, auth(artist), description="", image=png(303))
+
+    assert res.status_code == 422
+    assert asset_count(db) == before
+
+
+@pytest.mark.parametrize("description", ["   ", "\t\n", "\n\n\n"])
+def test_fr030_blank_description_is_rejected(client, db, make_user, description):
+    artist = make_user("fr030_blank")
+    before = asset_count(db)
+
+    res = upload(client, auth(artist), description=description, image=png(304))
+
+    assert res.status_code == 400
+    assert res.json()["detail"] == "Description is required"
+    assert asset_count(db) == before
+
+
+def test_fr030_description_over_5000_characters_is_rejected(client, db, make_user):
+    artist = make_user("fr030_long")
+    before = asset_count(db)
+
+    res = upload(client, auth(artist), description="x" * 5001, image=png(305))
+
+    assert res.status_code == 422
+    assert asset_count(db) == before
+
+
+def test_fr030_description_of_exactly_5000_characters_is_accepted(client, make_user):
+    artist = make_user("fr030_max")
+
+    res = upload(client, auth(artist), description="x" * 5000, image=png(306))
+
+    assert res.status_code == 201, res.text
+
+
+def test_fr030_missing_description_is_checked_before_the_image(client, db, make_user, tmp_path):
+    """Like FR-029: refused before hashing, so no file and no duplicate attempt."""
+    artist = make_user("fr030_order")
+    assert upload(client, auth(artist), image=png(307)).status_code == 201
+    stored = set(tmp_path.iterdir())
+    attempts = duplicate_attempt_count(db)
+
+    res = upload(client, auth(artist), description="   ", image=png(307))
+
+    assert res.status_code == 400
+    assert set(tmp_path.iterdir()) == stored
+    assert duplicate_attempt_count(db) == attempts
