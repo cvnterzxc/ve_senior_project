@@ -1462,3 +1462,131 @@ def test_fr041_asset_with_history_cannot_be_deleted(db, sold_once):
         db.execute(text("DELETE FROM assets WHERE id = :id"), {"id": asset_id})
 
     assert history_snapshot(db, asset_id) == before
+
+
+# --- FR-042: the complete ownership history of an asset is displayed ---
+
+
+def history_api(client, viewer, asset_id):
+    res = client.get(f"/api/assets/{asset_id}/history", headers=auth(viewer))
+    assert res.status_code == 200, res.text
+    return res.json()["items"]
+
+
+@pytest.fixture
+def resold(client, db, make_user):
+    """artist registers, then sells to a (25), a sells to b (40), b sells back to artist (55)."""
+    artist, a, b = make_user("fr042_artist"), make_user("fr042_a"), make_user("fr042_b")
+    for u in (artist, a, b):
+        give_wallet(db, u, 100)
+    asset_id = upload(client, auth(artist), image=png(420)).json()["id"]
+    for seller, buyer, price in ((artist, a, 25), (a, b, 40), (b, artist, 55)):
+        sell(client, seller, buyer, asset_id, price=price)
+    return asset_id, artist, a, b
+
+
+def test_fr042_history_lists_every_owner_oldest_first(client, resold):
+    asset_id, artist, a, b = resold
+
+    items = history_api(client, a, asset_id)
+
+    assert [(h["owner"]["nickname"], h["event"], h["price"]) for h in items] == [
+        (artist.nickname, "registered", None),
+        (a.nickname, "purchased", 25),
+        (b.nickname, "purchased", 40),
+        (artist.nickname, "purchased", 55),  # a returning owner is listed again, not merged
+    ]
+
+
+def test_fr042_history_entries_are_in_time_order(client, resold):
+    asset_id, artist, *_ = resold
+
+    times = [h["acquired_at"] for h in history_api(client, artist, asset_id)]
+
+    assert times == sorted(times)
+
+
+def test_fr042_each_purchase_links_to_its_ledger_transaction(client, db, resold):
+    asset_id, artist, *_ = resold
+
+    items = history_api(client, artist, asset_id)
+
+    assert items[0]["ledger_transaction_id"] is None
+    tx_ids = [h["ledger_transaction_id"] for h in items[1:]]
+    assert len(set(tx_ids)) == 3
+    kinds = db.scalars(select(LedgerTransaction.kind).where(LedgerTransaction.id.in_(tx_ids))).all()
+    assert kinds == ["purchase"] * 3
+
+
+def test_fr042_history_matches_the_stored_records(client, db, resold):
+    asset_id, artist, *_ = resold
+
+    items = history_api(client, artist, asset_id)
+
+    assert [(h["owner"]["id"], h["ledger_transaction_id"]) for h in items] == [
+        (row.owner_id, row.ledger_transaction_id) for row in history_snapshot(db, asset_id)
+    ]
+
+
+def test_fr042_asset_detail_includes_the_same_history(client, resold):
+    asset_id, artist, *_ = resold
+
+    detail = client.get(f"/api/assets/{asset_id}", headers=auth(artist)).json()
+
+    assert detail["history"] == history_api(client, artist, asset_id)
+    assert detail["owner"]["id"] == detail["history"][-1]["owner"]["id"]  # last entry = current owner
+
+
+def test_fr042_any_signed_in_user_can_see_the_history(client, make_user, resold):
+    asset_id, *_ = resold
+    stranger = make_user("fr042_stranger")
+
+    assert len(history_api(client, stranger, asset_id)) == 4
+
+
+def test_fr042_history_shows_owners_without_private_details(client, resold):
+    asset_id, artist, *_ = resold
+
+    items = history_api(client, artist, asset_id)
+
+    assert all(set(h["owner"]) == {"id", "nickname"} for h in items)
+    assert set(items[0]) == {"owner", "acquired_at", "event", "price", "ledger_transaction_id"}
+
+
+def test_fr042_listing_changes_are_not_ownership_changes(client, make_user):
+    """Listing, repricing and unlisting move nothing, so they add nothing to the history."""
+    artist = make_user("fr042_listing")
+    asset_id = upload(client, auth(artist), image=png(421)).json()["id"]
+    listing_id = client.post("/api/listings", json={"asset_id": asset_id, "price": 10}, headers=auth(artist)).json()["id"]
+    client.patch(f"/api/listings/{listing_id}", json={"price": 20}, headers=auth(artist))
+    client.delete(f"/api/listings/{listing_id}", headers=auth(artist))
+
+    assert [h["event"] for h in history_api(client, artist, asset_id)] == ["registered"]
+
+
+def test_fr042_history_requires_sign_in(client, make_user):
+    artist = make_user("fr042_auth")
+    asset_id = upload(client, auth(artist), image=png(422)).json()["id"]
+
+    assert client.get(f"/api/assets/{asset_id}/history").status_code == 401
+
+
+def test_fr042_history_of_unknown_asset_is_404(client, make_user):
+    viewer = make_user("fr042_404")
+
+    res = client.get("/api/assets/999999999/history", headers=auth(viewer))
+
+    assert res.status_code == 404
+
+
+def test_fr042_history_is_shown_even_if_the_image_file_is_missing(client, db, make_user, tmp_path):
+    """Provenance lives in the database; a lost or moved image file must not hide it."""
+    artist = make_user("fr042_nofile")
+    asset_id = upload(client, auth(artist), image=png(423)).json()["id"]
+    (tmp_path / db.get(Asset, asset_id).storage_key).unlink()
+
+    res = client.get(f"/api/assets/{asset_id}/history", headers=auth(artist))
+
+    assert res.status_code == 200, res.text
+    assert [h["event"] for h in res.json()["items"]] == ["registered"]
+    assert client.get(f"/api/assets/{asset_id}/image").status_code == 404  # only the image is gone

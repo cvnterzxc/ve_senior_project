@@ -203,6 +203,10 @@ def get_asset(db: Session, asset_id: int) -> dict:
     return card
 
 
+def asset_exists(db: Session, asset_id: int) -> bool:
+    return db.scalar(select(Asset.id).where(Asset.id == asset_id)) is not None
+
+
 def ownership_history(db: Session, asset_id: int) -> list[dict]:
     """UC-12: every owner in order, oldest first (FR-041, FR-042)."""
     from app.models.ledger import LedgerEntry  # local: avoids a cycle at import time
