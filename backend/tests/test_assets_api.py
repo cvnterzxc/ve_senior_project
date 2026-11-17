@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import settings
 from app.core.db import get_db
 from app.main import app
-from app.models import Asset, DuplicateAttempt, OwnershipHistory, User, Wallet
+from app.models import Asset, DuplicateAttempt, LedgerTransaction, OwnershipHistory, User, Wallet
 from app.models.asset import PermanentFieldChanged
 from app.services import asset_service, auth_service
 
@@ -1078,3 +1078,74 @@ def test_fr037_creator_cannot_be_changed(db, client, make_user):
     db.rollback()
 
     assert db.execute(text("SELECT creator_id FROM assets WHERE id = :id"), {"id": asset_id}).scalar() == artist.id
+
+
+# --- FR-038: the uploading user is assigned as the asset's initial owner ---
+
+
+def history_rows(db, asset_id):
+    return db.scalars(
+        select(OwnershipHistory).where(OwnershipHistory.asset_id == asset_id).order_by(OwnershipHistory.id)
+    ).all()
+
+
+def test_fr038_uploader_is_the_initial_owner(client, db, make_user):
+    artist = make_user("fr038_artist")
+
+    res = upload(client, auth(artist), image=png(380))
+
+    assert res.status_code == 201, res.text
+    assert res.json()["owner"] == {"id": artist.id, "nickname": artist.nickname}
+    assert db.get(Asset, res.json()["id"]).owner_id == artist.id
+
+
+def test_fr038_registration_writes_one_initial_ownership_record(client, db, make_user):
+    artist = make_user("fr038_history")
+
+    asset = upload(client, auth(artist), image=png(381)).json()
+
+    [record] = history_rows(db, asset["id"])
+    assert record.owner_id == artist.id
+    assert record.ledger_transaction_id is None  # registered, not bought
+    assert record.acquired_at is not None
+    assert asset["history"] == [{
+        "owner": {"id": artist.id, "nickname": artist.nickname},
+        "acquired_at": asset["history"][0]["acquired_at"],
+        "event": "registered",
+        "price": None,
+        "ledger_transaction_id": None,
+    }]
+
+
+def test_fr038_new_asset_is_in_the_uploaders_collection_only(client, make_user):
+    artist, other = make_user("fr038_mine_a"), make_user("fr038_mine_b")
+
+    asset_id = upload(client, auth(artist), image=png(382)).json()["id"]
+
+    assert asset_id in [a["id"] for a in client.get("/api/assets/mine", headers=auth(artist)).json()["items"]]
+    assert asset_id not in [a["id"] for a in client.get("/api/assets/mine", headers=auth(other)).json()["items"]]
+
+
+def test_fr038_initial_ownership_costs_nothing_and_writes_no_ledger_entry(client, db, make_user):
+    """Registering creates ownership; it is not a purchase, so no tokens move."""
+    artist = make_user("fr038_free")
+    give_wallet(db, artist, 25)
+    transactions = db.scalar(select(func.count()).select_from(LedgerTransaction))
+
+    upload(client, auth(artist), image=png(383))
+
+    assert client.get("/api/wallet", headers=auth(artist)).json()["balance"] == 25
+    assert db.scalar(select(func.count()).select_from(LedgerTransaction)) == transactions
+
+
+def test_fr038_initial_owner_has_owner_rights(client, db, make_user):
+    """The uploader can list the new asset for sale; nobody else can."""
+    artist, other = make_user("fr038_rights_a"), make_user("fr038_rights_b")
+    asset_id = upload(client, auth(artist), image=png(384)).json()["id"]
+
+    stranger = client.post("/api/listings", json={"asset_id": asset_id, "price": 5}, headers=auth(other))
+    owner = client.post("/api/listings", json={"asset_id": asset_id, "price": 5}, headers=auth(artist))
+
+    assert stranger.status_code == 403
+    assert stranger.json()["detail"] == "Only the current owner can list this asset"
+    assert owner.status_code == 201, owner.text
