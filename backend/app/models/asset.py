@@ -58,6 +58,21 @@ class OwnershipHistory(Base):
     ledger_transaction_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_transactions.id"))
 
 
+class OwnershipHistoryIsAppendOnly(ValueError):
+    """An attempt to edit or delete a past ownership record (FR-041)."""
+
+
+@event.listens_for(OwnershipHistory, "before_update")
+@event.listens_for(OwnershipHistory, "before_delete")
+def _keep_ownership_history(mapper, connection, record: OwnershipHistory) -> None:
+    """FR-041: previous ownership records are preserved after ownership changes.
+
+    An ownership change only ever adds a row; existing rows are never edited or
+    removed. Same scope as _keep_permanent_fields: guards the ORM, not raw SQL.
+    """
+    raise OwnershipHistoryIsAppendOnly("Ownership history is append-only")
+
+
 class DuplicateAttempt(Base):
     """Rejected upload whose hash already exists (FR-034, FR-068)."""
 

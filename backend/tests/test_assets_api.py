@@ -6,6 +6,7 @@ Each block of tests is labelled with the requirement it checks.
 import hashlib
 import struct
 import zlib
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +17,7 @@ from app.core.config import settings
 from app.core.db import get_db
 from app.main import app
 from app.models import Asset, DuplicateAttempt, LedgerTransaction, OwnershipHistory, User, Wallet
-from app.models.asset import PermanentFieldChanged
+from app.models.asset import OwnershipHistoryIsAppendOnly, PermanentFieldChanged
 from app.services import asset_service, auth_service
 
 
@@ -1331,3 +1332,133 @@ def test_fr040_unknown_asset_is_404(client, make_user):
 
     assert res.status_code == 404
     assert res.json()["detail"] == "Asset not found"
+
+
+# --- FR-041: previous ownership records are preserved after ownership changes ---
+
+
+def history_snapshot(db, asset_id):
+    """The stored rows, read with raw SQL so ORM caching cannot hide a change."""
+    return db.execute(
+        text(
+            "SELECT id, owner_id, acquired_at, ledger_transaction_id FROM ownership_history "
+            "WHERE asset_id = :id ORDER BY id"
+        ),
+        {"id": asset_id},
+    ).all()
+
+
+@pytest.fixture
+def sold_once(client, db, make_user):
+    """An asset registered by an artist and sold once to a buyer."""
+    artist, buyer = make_user("fr041_artist"), make_user("fr041_buyer")
+    give_wallet(db, artist, 0)
+    give_wallet(db, buyer, 100)
+    asset_id = upload(client, auth(artist), image=png(410)).json()["id"]
+    sell(client, artist, buyer, asset_id, price=30)
+    return asset_id, artist, buyer
+
+
+def test_fr041_sale_adds_a_record_and_keeps_the_previous_one(client, db, make_user):
+    artist, buyer = make_user("fr041_keep_a"), make_user("fr041_keep_b")
+    give_wallet(db, artist, 0)
+    give_wallet(db, buyer, 100)
+    asset_id = upload(client, auth(artist), image=png(411)).json()["id"]
+    before = history_snapshot(db, asset_id)
+
+    sell(client, artist, buyer, asset_id)
+
+    after = history_snapshot(db, asset_id)
+    assert after[: len(before)] == before  # the old row is byte-for-byte the same
+    assert len(after) == len(before) + 1
+    assert after[-1].owner_id == buyer.id and after[-1].ledger_transaction_id is not None
+
+
+def test_fr041_every_owner_stays_in_the_history_through_resales(client, db, make_user):
+    users = [make_user(f"fr041_chain_{i}") for i in range(4)]
+    for u in users:
+        give_wallet(db, u, 100)
+    asset_id = upload(client, auth(users[0]), image=png(412)).json()["id"]
+    snapshots = [history_snapshot(db, asset_id)]
+
+    for seller, buyer in zip(users, users[1:]):
+        sell(client, seller, buyer, asset_id)
+        snapshots.append(history_snapshot(db, asset_id))
+
+    for earlier, later in zip(snapshots, snapshots[1:]):
+        assert later[: len(earlier)] == earlier
+    assert [row.owner_id for row in snapshots[-1]] == [u.id for u in users]
+
+
+def test_fr041_failed_purchase_leaves_the_history_untouched(client, db, make_user):
+    artist, broke = make_user("fr041_fail_a"), make_user("fr041_fail_b")
+    give_wallet(db, artist, 0)
+    give_wallet(db, broke, 1)
+    asset_id = upload(client, auth(artist), image=png(413)).json()["id"]
+    listing_id = client.post("/api/listings", json={"asset_id": asset_id, "price": 50}, headers=auth(artist)).json()["id"]
+    before = history_snapshot(db, asset_id)
+
+    res = client.post(f"/api/listings/{listing_id}/purchase", json={"expected_price": 50}, headers=auth(broke))
+
+    assert res.status_code != 200
+    assert history_snapshot(db, asset_id) == before
+
+
+def test_fr041_former_owner_still_appears_in_the_history(client, sold_once):
+    asset_id, artist, buyer = sold_once
+
+    items = client.get(f"/api/assets/{asset_id}/history", headers=auth(artist)).json()["items"]
+
+    assert [(h["owner"]["id"], h["event"], h["price"]) for h in items] == [
+        (artist.id, "registered", None),
+        (buyer.id, "purchased", 30),
+    ]
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        pytest.param(lambda first, second, buyer: setattr(first, "owner_id", buyer.id), id="erase-first-owner"),
+        pytest.param(
+            lambda first, second, buyer: setattr(first, "acquired_at", datetime(2000, 1, 1, tzinfo=timezone.utc)),
+            id="backdate",
+        ),
+        pytest.param(
+            lambda first, second, buyer: setattr(second, "ledger_transaction_id", None), id="hide-the-payment"
+        ),
+    ],
+)
+def test_fr041_past_record_cannot_be_edited(db, sold_once, rewrite):
+    asset_id, _, buyer = sold_once
+    before = history_snapshot(db, asset_id)
+    registered, purchased = (db.get(OwnershipHistory, row.id) for row in before)
+
+    rewrite(registered, purchased, buyer)
+    with pytest.raises(OwnershipHistoryIsAppendOnly):
+        db.commit()
+    db.rollback()
+
+    assert history_snapshot(db, asset_id) == before
+
+
+def test_fr041_past_record_cannot_be_deleted(db, sold_once):
+    asset_id, _, _ = sold_once
+    before = history_snapshot(db, asset_id)
+
+    db.delete(db.get(OwnershipHistory, before[0].id))
+    with pytest.raises(OwnershipHistoryIsAppendOnly):
+        db.commit()
+    db.rollback()
+
+    assert history_snapshot(db, asset_id) == before
+
+
+def test_fr041_asset_with_history_cannot_be_deleted(db, sold_once):
+    """Deleting the asset would take its provenance with it; the foreign key forbids it."""
+    asset_id, _, _ = sold_once
+    before = history_snapshot(db, asset_id)
+
+    with pytest.raises(IntegrityError), db.begin_nested():
+        db.execute(text("DELETE FROM assets WHERE id = :id"), {"id": asset_id})
+
+    assert history_snapshot(db, asset_id) == before
