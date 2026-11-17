@@ -3,6 +3,7 @@
 Each block of tests is labelled with the requirement it checks.
 """
 
+import hashlib
 import struct
 import zlib
 
@@ -368,3 +369,83 @@ def test_fr030_missing_description_is_checked_before_the_image(client, db, make_
     assert res.status_code == 400
     assert set(tmp_path.iterdir()) == stored
     assert duplicate_attempt_count(db) == attempts
+
+
+# --- FR-031: a cryptographic hash (SHA-256) is calculated from each uploaded image ---
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        # Official SHA-256 test vectors (FIPS 180-2).
+        (b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    ],
+)
+def test_fr031_hash_function_is_sha256(data, expected):
+    assert asset_service.compute_image_hash(data) == expected
+
+
+def test_fr031_hash_is_lowercase_hex_of_64_characters():
+    digest = asset_service.compute_image_hash(png(310))
+
+    assert len(digest) == 64
+    assert all(c in "0123456789abcdef" for c in digest)
+
+
+def test_fr031_uploaded_asset_hash_is_sha256_of_the_file_bytes(client, db, make_user):
+    artist = make_user("fr031_upload")
+    image = png(311)
+
+    res = upload(client, auth(artist), image=image)
+
+    assert res.status_code == 201, res.text
+    expected = hashlib.sha256(image).hexdigest()
+    assert res.json()["sha256"] == expected
+    assert db.get(Asset, res.json()["id"]).sha256 == expected
+
+
+def test_fr031_hash_covers_the_whole_file(client, make_user):
+    """A change in the very last byte must change the hash: nothing is truncated."""
+    artist = make_user("fr031_whole")
+    image = png(312) + b"\x00" * 1000
+    changed = image[:-1] + b"\x01"
+
+    first = upload(client, auth(artist), image=image).json()
+    second = upload(client, auth(artist), image=changed).json()
+
+    assert first["sha256"] == hashlib.sha256(image).hexdigest()
+    assert second["sha256"] == hashlib.sha256(changed).hexdigest()
+    assert first["sha256"] != second["sha256"]
+
+
+def test_fr031_hash_ignores_filename_content_type_and_text(client, make_user):
+    """Only the image bytes are hashed, not the metadata sent with them."""
+    image = png(313)
+    artist = make_user("fr031_meta")
+
+    res = upload(
+        client,
+        auth(artist),
+        image=image,
+        filename="renamed.jpg",
+        content_type="application/octet-stream",
+        title="Any title",
+        description="Any description",
+    )
+
+    assert res.status_code == 201, res.text
+    assert res.json()["sha256"] == hashlib.sha256(image).hexdigest()
+
+
+def test_fr031_stored_file_is_named_by_its_hash_and_matches_it(client, db, make_user, tmp_path):
+    artist = make_user("fr031_store")
+
+    res = upload(client, auth(artist), image=png(314))
+
+    digest = res.json()["sha256"]
+    asset = db.get(Asset, res.json()["id"])
+    assert asset.storage_key == f"{digest}.png"
+    assert hashlib.sha256((tmp_path / asset.storage_key).read_bytes()).hexdigest() == digest
+    # The served image hashes to the same fingerprint the asset shows.
+    assert hashlib.sha256(client.get(res.json()["image_url"]).content).hexdigest() == digest
