@@ -9,7 +9,7 @@ import zlib
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from app.core.config import settings
 from app.core.db import get_db
@@ -749,3 +749,124 @@ def test_fr034_recorded_attempt_is_visible_to_administrators(client, db, make_us
     assert stats["count"] == duplicate_attempt_count(db)
     latest = stats["recent"][0]
     assert (latest["nickname"], latest["sha256"]) == (bob.nickname, asset["sha256"])
+
+
+# --- FR-035: the asset record is created only after the image passes the duplicate check ---
+
+
+@pytest.fixture
+def sql_log(db):
+    """Every SQL statement the request sends, in order (upper-cased, whitespace collapsed)."""
+    statements = []
+    conn = db.connection()
+
+    def log(conn, cursor, statement, parameters, context, executemany):
+        statements.append(" ".join(statement.upper().split()))
+
+    event.listen(conn, "before_cursor_execute", log)
+    yield statements
+    event.remove(conn, "before_cursor_execute", log)
+
+
+def first_index(statements, prefix):
+    return next(i for i, s in enumerate(statements) if s.startswith(prefix))
+
+
+def is_duplicate_check(statement):
+    return statement.startswith("SELECT ASSETS.ID") and "WHERE ASSETS.SHA256 =" in statement
+
+
+def test_fr035_duplicate_check_runs_before_the_asset_insert(client, make_user, sql_log):
+    artist = make_user("fr035_order")
+    sql_log.clear()
+
+    res = upload(client, auth(artist), image=png(350))
+
+    assert res.status_code == 201, res.text
+    check = next(i for i, s in enumerate(sql_log) if is_duplicate_check(s))
+    insert_asset = first_index(sql_log, "INSERT INTO ASSETS")
+    insert_owner = first_index(sql_log, "INSERT INTO OWNERSHIP_HISTORY")
+    assert check < insert_asset < insert_owner
+
+
+def test_fr035_duplicate_never_reaches_the_asset_insert(client, make_user, sql_log):
+    """Not "insert and roll back": a known duplicate never even tries to insert."""
+    alice, bob = make_user("fr035_dup_a"), make_user("fr035_dup_b")
+    upload(client, auth(alice), image=png(351))
+    sql_log.clear()
+
+    res = upload(client, auth(bob), image=png(351))
+
+    assert res.status_code == 409
+    assert any(is_duplicate_check(s) for s in sql_log)
+    assert not any(s.startswith("INSERT INTO ASSETS") for s in sql_log)
+    assert not any(s.startswith("INSERT INTO OWNERSHIP_HISTORY") for s in sql_log)
+    assert any(s.startswith("INSERT INTO DUPLICATE_ATTEMPTS") for s in sql_log)
+
+
+def test_fr035_invalid_upload_never_reaches_the_database(client, make_user, sql_log):
+    """Validation failures stop before the duplicate check and before any insert."""
+    artist = make_user("fr035_invalid")
+    sql_log.clear()
+
+    res = upload(client, auth(artist), image=b"not an image")
+
+    assert res.status_code == 400
+    assert not any(is_duplicate_check(s) for s in sql_log)
+    assert not any(s.startswith("INSERT") for s in sql_log)
+
+
+def test_fr035_no_record_when_storing_the_file_fails(db, make_user, monkeypatch, tmp_path):
+    """The file is stored after the check and before the insert; if it fails, no record."""
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    artist = make_user("fr035_disk")
+
+    def disk_full(storage_key, data):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(asset_service, "_store_file", disk_full)
+    before = asset_count(db)
+
+    with pytest.raises(OSError):
+        asset_service.register_asset(db, artist.id, png(352), "Title", "Description")
+
+    assert asset_count(db) == before
+
+
+def test_fr035_asset_and_initial_ownership_are_created_together(db, make_user, monkeypatch, tmp_path):
+    """One transaction: if the ownership record cannot be written, the asset is rolled back too."""
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    artist = make_user("fr035_atomic")
+
+    def broken_history(**kwargs):
+        raise RuntimeError("ownership_history insert failed")
+
+    monkeypatch.setattr(asset_service, "OwnershipHistory", broken_history)
+    assets, history = asset_count(db), ownership_count(db)
+
+    with pytest.raises(RuntimeError):
+        asset_service.register_asset(db, artist.id, png(353), "Title", "Description")
+
+    assert asset_count(db) == assets
+    assert ownership_count(db) == history
+    digest = hashlib.sha256(png(353)).hexdigest()
+    assert db.scalar(select(Asset.id).where(Asset.sha256 == digest)) is None
+
+
+def test_fr035_after_a_failed_attempt_the_same_image_can_still_be_registered(
+    client, db, make_user, monkeypatch
+):
+    """A failure after the check leaves no half-made asset that would block a retry."""
+    artist = make_user("fr035_retry")
+
+    def broken_history(**kwargs):
+        raise RuntimeError("ownership_history insert failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asset_service, "OwnershipHistory", broken_history)
+        with pytest.raises(RuntimeError):
+            asset_service.register_asset(db, artist.id, png(354), "Title", "Description")
+
+    res = upload(client, auth(artist), image=png(354))
+
+    assert res.status_code == 201, res.text
