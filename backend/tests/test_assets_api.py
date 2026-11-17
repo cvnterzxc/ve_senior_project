@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from app.core.config import settings
 from app.core.db import get_db
 from app.main import app
-from app.models import Asset, OwnershipHistory, User
+from app.models import Asset, DuplicateAttempt, OwnershipHistory, User
 from app.services import asset_service, auth_service
 
 
@@ -179,3 +179,100 @@ def test_fr028_rejected_upload_leaves_no_partial_records(client, db, make_user, 
 
     assert db.scalar(select(func.count()).select_from(OwnershipHistory)) == history_before
     assert list(tmp_path.iterdir()) == []  # nothing written to storage
+
+
+# --- FR-029: every uploaded asset requires a title ---
+
+
+def duplicate_attempt_count(db):
+    return db.scalar(select(func.count()).select_from(DuplicateAttempt))
+
+
+def test_fr029_title_is_saved_with_the_asset(client, db, make_user):
+    artist = make_user("fr029_ok")
+
+    res = upload(client, auth(artist), title="Morning Fog", image=png(290))
+
+    assert res.status_code == 201, res.text
+    assert res.json()["title"] == "Morning Fog"
+    assert db.get(Asset, res.json()["id"]).title == "Morning Fog"
+
+
+def test_fr029_title_is_trimmed(client, db, make_user):
+    artist = make_user("fr029_trim")
+
+    res = upload(client, auth(artist), title="  Morning Fog \n", image=png(291))
+
+    assert res.status_code == 201, res.text
+    assert db.get(Asset, res.json()["id"]).title == "Morning Fog"
+
+
+def test_fr029_missing_title_is_rejected(client, db, make_user):
+    artist = make_user("fr029_missing")
+    before = asset_count(db)
+
+    res = client.post(
+        "/api/assets",
+        files={"image": ("art.png", png(292), "image/png")},
+        data={"description": "No title here."},
+        headers=auth(artist),
+    )
+
+    assert res.status_code == 422
+    assert res.json()["detail"][0]["loc"] == ["body", "title"]
+    assert asset_count(db) == before
+
+
+def test_fr029_empty_title_is_rejected(client, db, make_user):
+    artist = make_user("fr029_empty")
+    before = asset_count(db)
+
+    res = upload(client, auth(artist), title="", image=png(293))
+
+    assert res.status_code == 422
+    assert asset_count(db) == before
+
+
+@pytest.mark.parametrize("title", ["   ", "\t\n", "   "])
+def test_fr029_blank_title_is_rejected(client, db, make_user, title):
+    artist = make_user("fr029_blank")
+    before = asset_count(db)
+
+    res = upload(client, auth(artist), title=title, image=png(294))
+
+    assert res.status_code == 400
+    assert res.json()["detail"] == "Title is required"
+    assert asset_count(db) == before
+
+
+def test_fr029_title_over_200_characters_is_rejected(client, db, make_user):
+    artist = make_user("fr029_long")
+    before = asset_count(db)
+
+    res = upload(client, auth(artist), title="x" * 201, image=png(295))
+
+    assert res.status_code == 422
+    assert asset_count(db) == before
+
+
+def test_fr029_title_of_exactly_200_characters_is_accepted(client, make_user):
+    artist = make_user("fr029_max")
+
+    res = upload(client, auth(artist), title="x" * 200, image=png(296))
+
+    assert res.status_code == 201, res.text
+
+
+def test_fr029_missing_title_is_checked_before_the_image(client, db, make_user, tmp_path):
+    """The upload is refused before hashing: no file stored, no duplicate attempt logged,
+    even when the image itself is an already registered one."""
+    artist = make_user("fr029_order")
+    assert upload(client, auth(artist), image=png(297)).status_code == 201
+    stored = set(tmp_path.iterdir())
+    attempts = duplicate_attempt_count(db)
+
+    res = upload(client, auth(artist), title="   ", image=png(297))
+
+    assert res.status_code == 400
+    assert set(tmp_path.iterdir()) == stored
+    assert duplicate_attempt_count(db) == attempts
