@@ -1254,3 +1254,80 @@ def test_fr039_former_owner_loses_owner_rights(client, db, make_user):
 
     assert former.status_code == 403
     assert current.status_code == 201, current.text
+
+
+# --- FR-040: the current owner of an asset is displayed ---
+
+
+def test_fr040_asset_detail_shows_the_current_owner_to_any_user(client, make_user):
+    artist, viewer = make_user("fr040_owner"), make_user("fr040_viewer")
+    asset_id = upload(client, auth(artist), image=png(400)).json()["id"]
+
+    res = client.get(f"/api/assets/{asset_id}", headers=auth(viewer))
+
+    assert res.status_code == 200
+    assert res.json()["owner"] == {"id": artist.id, "nickname": artist.nickname}
+
+
+def test_fr040_owner_display_reveals_no_private_details(client, make_user):
+    """Only id and nickname: no email, password hash, role or status."""
+    artist, viewer = make_user("fr040_private"), make_user("fr040_private_v")
+    asset_id = upload(client, auth(artist), image=png(401)).json()["id"]
+
+    res = client.get(f"/api/assets/{asset_id}", headers=auth(viewer))
+
+    assert set(res.json()["owner"]) == {"id", "nickname"}
+    assert artist.email not in res.text
+    for private in ("email", "password", "role", "status"):
+        assert f'"{private}' not in res.text
+
+
+def test_fr040_displayed_owner_follows_each_sale(client, db, make_user):
+    users = [make_user(f"fr040_chain_{i}") for i in range(3)]
+    for u in users:
+        give_wallet(db, u, 100)
+    asset_id = upload(client, auth(users[0]), image=png(402)).json()["id"]
+
+    for seller, buyer in zip(users, users[1:]):
+        sell(client, seller, buyer, asset_id)
+        shown = client.get(f"/api/assets/{asset_id}", headers=auth(users[0])).json()["owner"]
+        assert shown == {"id": buyer.id, "nickname": buyer.nickname}
+
+
+def test_fr040_marketplace_shows_the_owner_as_seller(client, make_user):
+    artist, viewer = make_user("fr040_market"), make_user("fr040_market_v")
+    asset_id = upload(client, auth(artist), image=png(403), title="Fr040 Unique Lake").json()["id"]
+    client.post("/api/listings", json={"asset_id": asset_id, "price": 7}, headers=auth(artist))
+
+    items = client.get("/api/listings", params={"q": "Fr040 Unique Lake"}, headers=auth(viewer)).json()["items"]
+
+    [item] = [i for i in items if i["asset"]["id"] == asset_id]
+    assert item["seller"] == {"id": artist.id, "nickname": artist.nickname}
+
+
+def test_fr040_fingerprint_precheck_names_the_current_owner(client, db, make_user):
+    artist, buyer = make_user("fr040_pre_a"), make_user("fr040_pre_b")
+    give_wallet(db, artist, 0)
+    give_wallet(db, buyer, 100)
+    asset = upload(client, auth(artist), image=png(404)).json()
+    sell(client, artist, buyer, asset["id"])
+
+    match = client.get(f"/api/assets/fingerprint/{asset['sha256']}", headers=auth(artist)).json()["match"]
+
+    assert match["owner"] == buyer.nickname
+
+
+def test_fr040_owner_is_only_shown_to_signed_in_users(client, make_user):
+    artist = make_user("fr040_auth")
+    asset_id = upload(client, auth(artist), image=png(405)).json()["id"]
+
+    assert client.get(f"/api/assets/{asset_id}").status_code == 401
+
+
+def test_fr040_unknown_asset_is_404(client, make_user):
+    viewer = make_user("fr040_404")
+
+    res = client.get("/api/assets/999999999", headers=auth(viewer))
+
+    assert res.status_code == 404
+    assert res.json()["detail"] == "Asset not found"
