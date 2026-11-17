@@ -449,3 +449,111 @@ def test_fr031_stored_file_is_named_by_its_hash_and_matches_it(client, db, make_
     assert hashlib.sha256((tmp_path / asset.storage_key).read_bytes()).hexdigest() == digest
     # The served image hashes to the same fingerprint the asset shows.
     assert hashlib.sha256(client.get(res.json()["image_url"]).content).hexdigest() == digest
+
+
+# --- FR-032: a new image hash is compared against all previously registered assets ---
+
+
+def test_fr032_new_hash_with_no_match_is_registered(client, make_user):
+    artist = make_user("fr032_new")
+    assert upload(client, auth(artist), image=png(320)).status_code == 201
+
+    res = upload(client, auth(artist), image=png(321))
+
+    assert res.status_code == 201, res.text
+
+
+def test_fr032_match_is_found_among_other_users_assets(client, make_user):
+    """The comparison covers every registered asset, not only the uploader's own."""
+    alice, bob = make_user("fr032_alice"), make_user("fr032_bob")
+    first = upload(client, auth(alice), image=png(322)).json()
+
+    res = upload(client, auth(bob), image=png(322))
+
+    assert res.status_code == 409
+    assert res.json()["detail"]["asset_id"] == first["id"]
+
+
+def test_fr032_match_points_to_the_right_asset_among_many(client, make_user):
+    artist, other = make_user("fr032_many"), make_user("fr032_many_b")
+    ids = [upload(client, auth(artist), image=png(seed)).json()["id"] for seed in (323, 324, 325)]
+
+    res = upload(client, auth(other), image=png(324))
+
+    assert res.status_code == 409
+    assert res.json()["detail"]["asset_id"] == ids[1]
+
+
+def test_fr032_match_is_found_after_the_asset_changed_owner(client, db, make_user):
+    """The hash belongs to the asset forever: a sold asset still blocks re-registration."""
+    artist, buyer, copier = make_user("fr032_art"), make_user("fr032_buy"), make_user("fr032_copy")
+    asset_id = upload(client, auth(artist), image=png(326)).json()["id"]
+    db.get(Asset, asset_id).owner_id = buyer.id
+    db.commit()
+
+    res = upload(client, auth(copier), image=png(326))
+
+    assert res.status_code == 409
+    assert res.json()["detail"]["asset_id"] == asset_id
+
+
+def test_fr032_comparison_uses_the_hash_not_the_filename_or_title(client, make_user):
+    artist = make_user("fr032_meta")
+    upload(client, auth(artist), image=png(327), filename="same.png", title="Same")
+
+    same_meta_new_bytes = upload(client, auth(artist), image=png(328), filename="same.png", title="Same")
+    new_meta_same_bytes = upload(client, auth(artist), image=png(327), filename="other.png", title="Other")
+
+    assert same_meta_new_bytes.status_code == 201
+    assert new_meta_same_bytes.status_code == 409
+
+
+# FR-032 pre-check: GET /api/assets/fingerprint/{sha256} lets the Create page compare
+# before uploading. The binding check still runs again on upload.
+
+
+def test_fr032_precheck_reports_unregistered_hash(client, make_user):
+    user = make_user("fr032_pre_free")
+    digest = hashlib.sha256(png(329)).hexdigest()
+
+    res = client.get(f"/api/assets/fingerprint/{digest}", headers=auth(user))
+
+    assert res.status_code == 200
+    assert res.json() == {"registered": False, "match": None}
+
+
+def test_fr032_precheck_reports_registered_hash_with_its_asset(client, make_user):
+    artist, other = make_user("fr032_pre_art"), make_user("fr032_pre_other")
+    asset = upload(client, auth(artist), image=png(330), title="Taken").json()
+
+    res = client.get(f"/api/assets/fingerprint/{asset['sha256']}", headers=auth(other))
+
+    assert res.status_code == 200
+    assert res.json() == {
+        "registered": True,
+        "match": {"asset_id": asset["id"], "title": "Taken", "owner": artist.nickname},
+    }
+
+
+def test_fr032_precheck_accepts_uppercase_hex(client, make_user):
+    artist = make_user("fr032_pre_upper")
+    asset = upload(client, auth(artist), image=png(331)).json()
+
+    res = client.get(f"/api/assets/fingerprint/{asset['sha256'].upper()}", headers=auth(artist))
+
+    assert res.json()["registered"] is True
+
+
+@pytest.mark.parametrize("bad", ["abc", "z" * 64, "a" * 63, "a" * 65])
+def test_fr032_precheck_rejects_a_value_that_is_not_sha256(client, make_user, bad):
+    user = make_user("fr032_pre_bad")
+
+    res = client.get(f"/api/assets/fingerprint/{bad}", headers=auth(user))
+
+    assert res.status_code == 400
+
+
+def test_fr032_precheck_requires_authentication(client):
+    res = client.get("/api/assets/fingerprint/" + "a" * 64)
+
+    assert res.status_code == 401
