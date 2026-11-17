@@ -643,3 +643,109 @@ def test_fr033_duplicate_is_rejected_even_when_both_pass_the_first_check(client,
     assert db.scalar(select(func.count()).select_from(Asset).where(Asset.sha256 == digest)) == 1
     assert db.get(Asset, winner["id"]).creator_id == alice.id
     assert duplicate_attempt_count(db) == attempts + 1
+
+
+# --- FR-034: a rejected duplicate-hash attempt is recorded ---
+
+
+def attempts_by(db, user):
+    return db.scalars(
+        select(DuplicateAttempt).where(DuplicateAttempt.user_id == user.id).order_by(DuplicateAttempt.id)
+    ).all()
+
+
+def test_fr034_duplicate_attempt_is_recorded_with_user_hash_and_time(client, db, make_user):
+    alice, bob = make_user("fr034_alice"), make_user("fr034_bob")
+    original = upload(client, auth(alice), image=png(340)).json()
+
+    res = upload(client, auth(bob), image=png(340))
+
+    assert res.status_code == 409
+    [attempt] = attempts_by(db, bob)
+    assert attempt.sha256 == original["sha256"]  # links the attempt to the asset it copied
+    assert attempt.attempted_at is not None
+    assert db.get(Asset, original["id"]).sha256 == attempt.sha256
+
+
+def test_fr034_every_attempt_is_recorded_separately(client, db, make_user):
+    alice, bob = make_user("fr034_rep_a"), make_user("fr034_rep_b")
+    upload(client, auth(alice), image=png(341))
+
+    for _ in range(3):
+        assert upload(client, auth(bob), image=png(341)).status_code == 409
+
+    attempts = attempts_by(db, bob)
+    assert len(attempts) == 3
+    assert len({a.id for a in attempts}) == 3
+
+
+def test_fr034_owner_reuploading_own_image_is_also_recorded(client, db, make_user):
+    artist = make_user("fr034_self")
+    upload(client, auth(artist), image=png(342))
+
+    upload(client, auth(artist), image=png(342))
+
+    assert len(attempts_by(db, artist)) == 1
+
+
+def test_fr034_attempt_is_recorded_for_the_uploader_not_the_owner(client, db, make_user):
+    alice, bob = make_user("fr034_who_a"), make_user("fr034_who_b")
+    upload(client, auth(alice), image=png(343))
+
+    upload(client, auth(bob), image=png(343))
+
+    assert attempts_by(db, alice) == []
+    assert len(attempts_by(db, bob)) == 1
+
+
+def test_fr034_successful_upload_is_not_recorded_as_attempt(client, db, make_user):
+    artist = make_user("fr034_ok")
+    before = duplicate_attempt_count(db)
+
+    assert upload(client, auth(artist), image=png(344)).status_code == 201
+
+    assert duplicate_attempt_count(db) == before
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"image": b"not an image"},
+        {"image": b""},
+        {"title": "   "},
+        {"description": "   "},
+    ],
+)
+def test_fr034_other_rejections_are_not_recorded_as_duplicates(client, db, make_user, fields):
+    artist = make_user("fr034_other")
+    before = duplicate_attempt_count(db)
+
+    res = upload(client, auth(artist), **{"image": png(345), **fields})
+
+    assert res.status_code == 400
+    assert duplicate_attempt_count(db) == before
+
+
+def test_fr034_fingerprint_precheck_is_not_recorded(client, db, make_user):
+    """Checking a hash before uploading is not an attempt to register it."""
+    alice, bob = make_user("fr034_pre_a"), make_user("fr034_pre_b")
+    asset = upload(client, auth(alice), image=png(346)).json()
+    before = duplicate_attempt_count(db)
+
+    client.get(f"/api/assets/fingerprint/{asset['sha256']}", headers=auth(bob))
+
+    assert duplicate_attempt_count(db) == before
+
+
+def test_fr034_recorded_attempt_is_visible_to_administrators(client, db, make_user):
+    alice, bob, admin = make_user("fr034_adm_a"), make_user("fr034_adm_b"), make_user("fr034_adm")
+    admin.role = "admin"
+    db.commit()
+    asset = upload(client, auth(alice), image=png(347)).json()
+    upload(client, auth(bob), image=png(347))
+
+    stats = client.get("/api/admin/stats", headers=auth(admin)).json()["duplicate_attempts"]
+
+    assert stats["count"] == duplicate_attempt_count(db)
+    latest = stats["recent"][0]
+    assert (latest["nickname"], latest["sha256"]) == (bob.nickname, asset["sha256"])
