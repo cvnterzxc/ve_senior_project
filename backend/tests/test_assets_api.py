@@ -1149,3 +1149,108 @@ def test_fr038_initial_owner_has_owner_rights(client, db, make_user):
     assert stranger.status_code == 403
     assert stranger.json()["detail"] == "Only the current owner can list this asset"
     assert owner.status_code == 201, owner.text
+
+
+# --- FR-039: every registered asset has exactly one current owner ---
+
+
+def owners_holding(client, users, asset_id):
+    """Which of `users` have the asset in their collection right now."""
+    return [
+        u.nickname
+        for u in users
+        if asset_id in [a["id"] for a in client.get("/api/assets/mine", headers=auth(u)).json()["items"]]
+    ]
+
+
+def test_fr039_owner_is_a_single_required_column(db):
+    """One NOT NULL column with a foreign key: never zero owners, never two."""
+    columns = db.execute(text(
+        "SELECT column_name, is_nullable FROM information_schema.columns "
+        "WHERE table_name = 'assets' AND column_name LIKE '%owner%'"
+    )).all()
+
+    assert [(c.column_name, c.is_nullable) for c in columns] == [("owner_id", "NO")]
+
+
+def test_fr039_asset_cannot_be_left_without_an_owner(db, client, make_user):
+    artist = make_user("fr039_null")
+    asset_id = upload(client, auth(artist), image=png(390)).json()["id"]
+
+    with pytest.raises(IntegrityError), db.begin_nested():
+        db.execute(text("UPDATE assets SET owner_id = NULL WHERE id = :id"), {"id": asset_id})
+
+    assert db.get(Asset, asset_id).owner_id == artist.id
+
+
+def test_fr039_owner_must_be_an_existing_user(db, client, make_user):
+    artist = make_user("fr039_fk")
+    asset_id = upload(client, auth(artist), image=png(391)).json()["id"]
+
+    with pytest.raises(IntegrityError), db.begin_nested():
+        db.execute(text("UPDATE assets SET owner_id = -1 WHERE id = :id"), {"id": asset_id})
+
+
+def test_fr039_new_asset_is_held_by_exactly_one_user(client, make_user):
+    artist, a, b = make_user("fr039_new"), make_user("fr039_new_a"), make_user("fr039_new_b")
+
+    asset_id = upload(client, auth(artist), image=png(392)).json()["id"]
+
+    assert owners_holding(client, [artist, a, b], asset_id) == [artist.nickname]
+
+
+def test_fr039_sale_moves_ownership_instead_of_copying_it(client, db, make_user):
+    artist, buyer = make_user("fr039_sale_a"), make_user("fr039_sale_b")
+    give_wallet(db, artist, 0)
+    give_wallet(db, buyer, 100)
+    asset_id = upload(client, auth(artist), image=png(393)).json()["id"]
+
+    sell(client, artist, buyer, asset_id)
+
+    assert owners_holding(client, [artist, buyer], asset_id) == [buyer.nickname]
+
+
+def test_fr039_one_owner_through_a_chain_of_resales(client, db, make_user):
+    users = [make_user(f"fr039_chain_{i}") for i in range(4)]
+    for u in users:
+        give_wallet(db, u, 100)
+    asset_id = upload(client, auth(users[0]), image=png(394)).json()["id"]
+
+    for seller, buyer in zip(users, users[1:]):
+        sell(client, seller, buyer, asset_id)
+        assert owners_holding(client, users, asset_id) == [buyer.nickname]
+
+    # The current owner is always the latest ownership record.
+    db.expire_all()
+    assert db.get(Asset, asset_id).owner_id == history_rows(db, asset_id)[-1].owner_id == users[-1].id
+
+
+def test_fr039_asset_cannot_be_sold_twice(client, db, make_user):
+    """Two buyers, one listing: the second purchase fails and the first buyer stays sole owner."""
+    artist, first, second = make_user("fr039_twice_a"), make_user("fr039_twice_b"), make_user("fr039_twice_c")
+    for u, balance in ((artist, 0), (first, 100), (second, 100)):
+        give_wallet(db, u, balance)
+    asset_id = upload(client, auth(artist), image=png(395)).json()["id"]
+    listing_id = client.post("/api/listings", json={"asset_id": asset_id, "price": 10}, headers=auth(artist)).json()["id"]
+
+    ok = client.post(f"/api/listings/{listing_id}/purchase", json={"expected_price": 10}, headers=auth(first))
+    late = client.post(f"/api/listings/{listing_id}/purchase", json={"expected_price": 10}, headers=auth(second))
+
+    assert ok.status_code == 200
+    assert late.status_code == 409
+    assert owners_holding(client, [artist, first, second], asset_id) == [first.nickname]
+    assert client.get("/api/wallet", headers=auth(second)).json()["balance"] == 100
+
+
+def test_fr039_former_owner_loses_owner_rights(client, db, make_user):
+    artist, buyer = make_user("fr039_rights_a"), make_user("fr039_rights_b")
+    give_wallet(db, artist, 0)
+    give_wallet(db, buyer, 100)
+    asset_id = upload(client, auth(artist), image=png(396)).json()["id"]
+    sell(client, artist, buyer, asset_id)
+
+    former = client.post("/api/listings", json={"asset_id": asset_id, "price": 5}, headers=auth(artist))
+    current = client.post("/api/listings", json={"asset_id": asset_id, "price": 5}, headers=auth(buyer))
+
+    assert former.status_code == 403
+    assert current.status_code == 201, current.text
